@@ -1,6 +1,28 @@
 # vita-dothack
 
-PS Vita homebrew setup on this Mac. The toolchain lives outside this tree. The big checkouts are gitignored.
+PS Vita homebrew setup on this Mac. The toolchain lives outside this tree. The big checkouts, and the game disc, are gitignored.
+
+## .hack//Infection
+
+The North American PS2 disc is `/Users/palidino/Home/vita-dothack/disc/infection.iso` (moved off the repo root). It is 2598567936 bytes. The volume was created `2002082813000000` (+09:00), and `SYSTEM.CNF` is:
+
+```
+BOOT2 = cdrom0:\SLUS_202.67;1
+VER = 1.00
+VMODE = NTSC
+```
+
+That is .hack//Infection, serial SLUS-20267, version 1.00. The boot ELF is `SLUS_202.67` (19223388 bytes). Game data is the usual layout: `DATA/DATA.BIN`, `STREAM/`, `PSS/`, `VOICE/`, `VOICE_E/`, and `MODULES/`.
+
+The Vita cannot run that ELF. There is no PS2 emulator to put on the console. The port that already plays this exact disc on a PC is [piney_apples](https://github.com/Toyz/piney_apples) (MIT OR Apache-2.0): a Rust rewrite of the CyberConnect2 engine that reads your own image and draws with wgpu. Infection is the part that project plays through to the staff roll. A Vita build means retargeting that engine (draw, audio, pad, and where the built game lives), not loading `SLUS_202.67` into a bubble.
+
+`tools/discinfo.py` reprints the boot file and the directory tree. It does not extract assets.
+
+```sh
+python3 tools/discinfo.py "$HOME/Home/vita-dothack/disc/infection.iso"
+```
+
+The console is not needed yet. When a VPK actually loads game data, the Vita side is: firmware 3.65 with taiHEN, VitaShell on the same Wi-Fi as this Mac, and FTP (Select in VitaShell shows the address). The vita-agent plugins already built in this tree are optional and only matter once that bridge is worth pairing.
 
 ## VitaSDK
 

@@ -6,3 +6,7 @@ modules/
 
 # Sample build output, including the .vpk.
 samples/hello/build/
+
+# The game disc and anything extracted from it.
+disc/
+*.iso
