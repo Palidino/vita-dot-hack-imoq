@@ -1,0 +1,8 @@
+# Cloned tools, firmware modules, and local SDK bootstrap files.
+psp2-tooling/
+vita-agent-use/
+modules/
+.src/
+
+# Sample build output, including the .vpk.
+samples/hello/build/
