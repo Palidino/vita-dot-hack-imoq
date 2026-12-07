@@ -1,0 +1,18 @@
+[package]
+name = "vita-step"
+version = "0.1.0"
+description = "Steps Infection's top page on the Vita and draws each piney-draw frame with vitaGL."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+piney-data.workspace = true
+piney-desktop.workspace = true
+piney-draw.workspace = true
+piney-input.workspace = true
+piney-toppage = { path = "../piney-toppage" }
+
+[package.metadata.vita]
+title_id = "DHACK0002"
+title_name = "Infection"

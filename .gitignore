@@ -12,3 +12,6 @@ port/presenter/build/
 disc/
 tools/__pycache__/
 *.iso
+
+port/vita-step/build/
+port/vita-hello/
