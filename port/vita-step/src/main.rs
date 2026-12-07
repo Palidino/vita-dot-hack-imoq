@@ -20,8 +20,15 @@ fn disc_path() -> &'static str {
 fn main() {
     present::init();
     let mut iso = Iso::open(disc_path()).unwrap_or_else(|e| panic!("open disc: {e}"));
-    let bin = iso.read_path("DATA/DATA.BIN").unwrap_or_else(|e| panic!("DATA.BIN: {e}"));
-    let archive = Arc::new(Archive::new(bin).unwrap_or_else(|e| panic!("archive: {e}")));
+    let archive = if cfg!(target_os = "vita") {
+        let (at, len) = iso.span("DATA/DATA.BIN").unwrap_or_else(|e| panic!("DATA.BIN: {e}"));
+        Arc::new(
+            Archive::open_image(std::path::Path::new(disc_path()), at, len).unwrap_or_else(|e| panic!("archive: {e}")),
+        )
+    } else {
+        let bin = iso.read_path("DATA/DATA.BIN").unwrap_or_else(|e| panic!("DATA.BIN: {e}"));
+        Arc::new(Archive::new(bin).unwrap_or_else(|e| panic!("archive: {e}")))
+    };
     let mut page = TopPage::new(&mut iso, archive.clone(), SaveState::fresh()).unwrap_or_else(|e| panic!("top page: {e}"));
     let mut assets = Assets::new(archive);
     let mut pad = Pad::default();

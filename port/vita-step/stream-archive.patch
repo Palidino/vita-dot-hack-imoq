@@ -1,0 +1,176 @@
+diff --git a/crates/piney-data/src/archive.rs b/crates/piney-data/src/archive.rs
+index a58638a..2e0d8fa 100644
+--- a/crates/piney-data/src/archive.rs
++++ b/crates/piney-data/src/archive.rs
+@@ -12,7 +12,10 @@
+ 
+ use std::cell::RefCell;
+ use std::collections::BTreeMap;
+-use std::io::Read;
++use std::fs::File;
++use std::io::{Read, Seek, SeekFrom};
++use std::path::Path;
++use std::sync::Mutex;
+ 
+ use flate2::read::GzDecoder;
+ 
+@@ -60,8 +63,16 @@ pub fn recorded() -> BTreeMap<String, (usize, usize)> {
+     RECORDING.with(|r| r.borrow_mut().take()).unwrap_or_default()
+ }
+ 
++enum Store {
++    /// The whole archive. Used by the desktop tools.
++    Memory(Vec<u8>),
++    /// The archive stays on the disc image. `base` is its byte offset.
++    /// Inflate reads one member, not the whole file.
++    Image { file: Mutex<File>, base: u64, len: u64 },
++}
++
+ pub struct Archive {
+-    data: Vec<u8>,
++    store: Store,
+     members: Vec<Member>,
+ }
+ 
+@@ -86,7 +97,75 @@ impl Archive {
+             }
+             members.push(Member { index: i, offset: o, length: end - o, name, mtime });
+         }
+-        Ok(Archive { data, members })
++        Ok(Archive { store: Store::Memory(data), members })
++    }
++
++    /// Index `len` bytes at `base` in a disc image. Sector headers are read
++    /// and dropped. The 136,665,088-byte `DATA.BIN` is never one allocation.
++    pub fn open_image(path: &Path, base: u64, len: u64) -> Result<Self> {
++        let mut file = File::open(path)?;
++        let mut window = vec![0u8; 1024 * 1024];
++        let mut starts = Vec::new();
++        let mut at = 0u64;
++        let sector = u64::try_from(SECTOR).map_err(|_| Error::Format("sector size".into()))?;
++        while at < len {
++            let mut take_u = (len - at).min(window.len() as u64);
++            if at + take_u < len {
++                take_u -= take_u % sector;
++            }
++            let take = usize::try_from(take_u).map_err(|_| Error::Format("archive window".into()))?;
++            file.seek(SeekFrom::Start(base + at))?;
++            file.read_exact(&mut window[..take])?;
++            let mut local = 0usize;
++            while local + 3 <= take {
++                if window[local..local + 3] == [0x1f, 0x8b, 0x08] {
++                    let pos = at + u64::try_from(local).map_err(|_| Error::Format("archive offset".into()))?;
++                    starts.push(usize::try_from(pos).map_err(|_| Error::Format("archive offset".into()))?);
++                }
++                local += SECTOR;
++            }
++            at += take_u;
++        }
++        let span = usize::try_from(len).map_err(|_| Error::Format("archive longer than address space".into()))?;
++        let mut members = Vec::with_capacity(starts.len());
++        let mut header = vec![0u8; 512];
++        for (i, &offset) in starts.iter().enumerate() {
++            let end = starts.get(i + 1).copied().unwrap_or(span);
++            let n = (end - offset).min(header.len());
++            file.seek(SeekFrom::Start(base + offset as u64))?;
++            file.read_exact(&mut header[..n])?;
++            let flags = header.u8_at(3)?;
++            let mtime = header.u32_at(4)?;
++            let mut p = 10usize;
++            if flags & 4 != 0 {
++                p += 2 + header.u16_at(p)? as usize;
++            }
++            let mut name = String::new();
++            if flags & 8 != 0 {
++                let rest = header.get(p..n).unwrap_or(&[]);
++                let nul = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
++                name = rest[..nul].iter().map(|&b| b as char).collect();
++            }
++            members.push(Member { index: i, offset, length: end - offset, name, mtime });
++        }
++        Ok(Archive { store: Store::Image { file: Mutex::new(file), base, len }, members })
++    }
++
++    fn member_bytes(&self, m: &Member) -> Result<Vec<u8>> {
++        match &self.store {
++            Store::Memory(data) => Ok(data.slice_at(m.offset, m.length)?.to_vec()),
++            Store::Image { file, base, len } => {
++                let end = m.offset.saturating_add(m.length);
++                if m.offset as u64 >= *len || end as u64 > *len {
++                    return Err(Error::Format(format!("{} runs past the archive", m.name)));
++                }
++                let mut raw = vec![0u8; m.length];
++                let mut image = file.lock().unwrap_or_else(|e| e.into_inner());
++                image.seek(SeekFrom::Start(*base + m.offset as u64))?;
++                image.read_exact(&mut raw)?;
++                Ok(raw)
++            }
++        }
+     }
+ 
+     pub fn members(&self) -> &[Member] {
+@@ -105,9 +184,9 @@ impl Archive {
+                 r.insert(m.name.clone(), (m.offset, m.length));
+             }
+         });
+-        let raw = self.data.slice_at(m.offset, m.length)?;
++        let raw = self.member_bytes(m)?;
+         let mut out = Vec::new();
+-        GzDecoder::new(raw).read_to_end(&mut out).map_err(|e| Error::Format(format!("{}: {e}", m.name)))?;
++        GzDecoder::new(raw.as_slice()).read_to_end(&mut out).map_err(|e| Error::Format(format!("{}: {e}", m.name)))?;
+         // The reader grows the buffer by doubling; what it is kept as (a
+         // CCSF file's bytes, a stream's scene of 70 MB) holds only the file.
+         out.shrink_to_fit();
+@@ -119,3 +198,31 @@ impl Archive {
+         self.inflate(m)
+     }
+ }
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used, clippy::expect_used)]
++mod image_index {
++    use super::Archive;
++    use crate::iso::Iso;
++
++    #[test]
++    fn open_image_matches_the_full_buffer() {
++        let path = std::path::Path::new("/Users/palidino/Home/vita-dothack/port/vita-step/game.iso");
++        if !path.is_file() {
++            return;
++        }
++        let mut iso = Iso::open(path).unwrap();
++        let (at, len) = iso.span("DATA/DATA.BIN").unwrap();
++        assert_eq!(len, 136_665_088);
++        let image = Archive::open_image(path, at, len).unwrap();
++        let held = Archive::new(iso.read_path("DATA/DATA.BIN").unwrap()).unwrap();
++        assert_eq!(image.members().len(), 1023);
++        assert_eq!(image.members().len(), held.members().len());
++        let names: Vec<_> = image.members().iter().map(|m| m.name.clone()).collect();
++        let held_names: Vec<_> = held.members().iter().map(|m| m.name.clone()).collect();
++        assert_eq!(names, held_names);
++        assert_eq!(image.inflate_named("xdttopen0.cmp").unwrap(), held.inflate_named("xdttopen0.cmp").unwrap());
++        let biggest = image.members().iter().map(|m| m.length).max().unwrap_or(0);
++        assert!(biggest < 16 * 1024 * 1024, "largest member is {biggest}");
++    }
++}
+diff --git a/crates/piney-data/src/iso.rs b/crates/piney-data/src/iso.rs
+index 1f6a20b..2733b18 100644
+--- a/crates/piney-data/src/iso.rs
++++ b/crates/piney-data/src/iso.rs
+@@ -181,6 +181,16 @@ impl Iso {
+         Ok(out)
+     }
+ 
++    /// Byte offset and size of a file in a disc image, without reading it.
++    /// The Vita build uses this so `DATA/DATA.BIN` is not one 136,665,088-byte allocation.
++    pub fn span(&mut self, path: &str) -> Result<(u64, u64)> {
++        let entry = self.find(path)?;
++        if entry.dir {
++            return Err(Error::Format(format!("{path} is a directory")));
++        }
++        Ok((u64::from(entry.lba) * SECTOR, u64::from(entry.size)))
++    }
++
+     /// A path such as `DATA/DATA.BIN`, compared without case.
+     pub fn find(&mut self, path: &str) -> Result<Entry> {
+         if let Source::Pack(p) = &self.source {
