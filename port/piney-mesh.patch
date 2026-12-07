@@ -1,0 +1,156 @@
+diff --git a/crates/piney-desktop/src/soft.rs b/crates/piney-desktop/src/soft.rs
+index b1f924f..e815cf6 100644
+--- a/crates/piney-desktop/src/soft.rs
++++ b/crates/piney-desktop/src/soft.rs
+@@ -631,6 +631,120 @@ impl Canvas {
+     }
+ }
+ 
++/// Screen-space triangles for one frame the game handed `piney-draw`, in
++/// command order. Textures are RGBA8 (GS 0x80 scaled to 255). This is the
++/// same projection `Canvas::model` uses, so a GL presenter can draw the
++/// commands instead of blitting a finished picture.
++pub fn export_mesh(frame: &Frame, assets: &mut Assets) -> Vec<u8> {
++    let mut textures: Vec<(String, u32, u32, Rc<Image>)> = Vec::new();
++    let mut tris: Vec<(u16, u8, [[f32; 4]; 3], [[u8; 4]; 3])> = Vec::new();
++    let tex_id = |textures: &mut Vec<(String, u32, u32, Rc<Image>)>,
++                  assets: &mut Assets,
++                  stem: &str,
++                  tex: u32,
++                  clut: u32|
++     -> Option<u16> {
++        if let Some(i) = textures.iter().position(|t| t.0 == stem && t.1 == tex && t.2 == clut) {
++            return Some(i as u16);
++        }
++        let image = assets.image(stem, tex, clut)?;
++        textures.push((stem.to_string(), tex, clut, image));
++        Some((textures.len() - 1) as u16)
++    };
++    for cmd in &frame.cmds {
++        let Cmd::Model(m) = cmd else { continue };
++        let Some(file) = assets.file(&m.file) else { continue };
++        let Some(model) = file.models.get(&m.model).cloned() else { continue };
++        let to_screen = Mat4::from_cols_array_2d(&m.to_screen);
++        let lit = model.mtype & 7 != 0;
++        let targets: Vec<(Rc<Model>, f32)> =
++            m.morph.iter().filter_map(|&(t, w)| file.models.get(&t).cloned().map(|t| (t, w))).collect();
++        let borrowed: Vec<(&Model, f32)> = targets.iter().map(|(t, w)| (&**t, *w)).collect();
++        for md in &m.mmats {
++            let Some(mm) = model.mmats.get(md.index as usize) else { continue };
++            let morphed = if borrowed.is_empty() { None } else { model.morph(md.index as usize, &borrowed) };
++            let positions = morphed.as_deref().unwrap_or(&mm.positions);
++            let tex = assets.material_texture(&m.file, mm.material, m);
++            let tid = tex.and_then(|(t, c)| tex_id(&mut textures, assets, &m.file, t, c));
++            let image = tid.and_then(|i| textures.get(i as usize).map(|t| t.3.clone()));
++            let texw = image.as_ref().map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
++            let mut verts: Vec<Option<[f32; 4]>> = Vec::new();
++            let mut cols: Vec<[u8; 4]> = Vec::new();
++            for i in 0..mm.positions.len() {
++                let p = match mm.kind {
++                    model::Kind::Bone => model.body_position(positions[i]),
++                    _ => model.position(positions[i]),
++                };
++                let q: Vec4 = to_screen * p.extend(1.0);
++                if q.w <= 0.0 {
++                    verts.push(None);
++                    cols.push([0; 4]);
++                    continue;
++                }
++                let inv = 1.0 / q.w;
++                let (x, y) = (q.x * inv, q.y * inv);
++                let st = mm.uvs.get(i).copied().unwrap_or([0, 0]);
++                let u = (f32::from(st[0]) + f32::from(md.uv_row[0])) / 256.0 * texw.0;
++                let v = (f32::from(st[1]) + f32::from(md.uv_row[1])) / 256.0 * texw.1;
++                let c = if lit {
++                    [128.0, 128.0, 128.0, (128.0 * md.alpha).floor()]
++                } else {
++                    let c = mm.colours.get(i).copied().unwrap_or([128; 4]);
++                    [f32::from(c[0]), f32::from(c[1]), f32::from(c[2]), (f32::from(c[3]) * md.alpha).floor()]
++                };
++                let byte = |n: f32| (n * 2.0).clamp(0.0, 255.0) as u8;
++                verts.push(Some([x, y, u, v]));
++                cols.push([byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3])]);
++            }
++            for t in model::strip_triangles(&mm.flags) {
++                let ok = t.iter().all(|&k| verts.get(k as usize).and_then(|v| v.as_ref()).is_some());
++                if !ok {
++                    continue;
++                }
++                let xyz = t.map(|k| verts[k as usize].unwrap());
++                let rgb = t.map(|k| cols[k as usize]);
++                let blend_id = match m.state.blend {
++                    Some(b)
++                        if b.b == piney_draw::BlendColour::Zero && b.d == piney_draw::BlendColour::Dest =>
++                    {
++                        1
++                    }
++                    _ => 0,
++                };
++                tris.push((tid.unwrap_or(0xffff), blend_id, xyz, rgb));
++            }
++        }
++    }
++    let mut out = Vec::new();
++    out.extend_from_slice(b"PFR2");
++    out.extend_from_slice(&frame.width.to_le_bytes());
++    out.extend_from_slice(&frame.height.to_le_bytes());
++    out.extend_from_slice(&frame.clear.0);
++    out.extend_from_slice(&(textures.len() as u16).to_le_bytes());
++    for (i, (_, _, _, image)) in textures.iter().enumerate() {
++        out.extend_from_slice(&(i as u16).to_le_bytes());
++        out.extend_from_slice(&(image.w as u16).to_le_bytes());
++        out.extend_from_slice(&(image.h as u16).to_le_bytes());
++        for texel in &image.texels {
++            let a = (u16::from(texel[3]) * 2).min(255) as u8;
++            out.extend_from_slice(&[texel[0], texel[1], texel[2], a]);
++        }
++    }
++    out.extend_from_slice(&(tris.len() as u32).to_le_bytes());
++    for (tid, blend_id, xyz, rgb) in &tris {
++        out.extend_from_slice(&tid.to_le_bytes());
++        out.push(*blend_id);
++        for k in 0..3 {
++            out.extend_from_slice(&xyz[k][0].to_le_bytes());
++            out.extend_from_slice(&xyz[k][1].to_le_bytes());
++            out.extend_from_slice(&xyz[k][2].to_le_bytes());
++            out.extend_from_slice(&xyz[k][3].to_le_bytes());
++            out.extend_from_slice(&rgb[k]);
++        }
++    }
++    out
++}
++
+ fn r_copy<'a>(r: &Raster<'a>) -> Raster<'a> {
+     Raster {
+         state: r.state,
+diff --git a/crates/piney-toppage/examples/toppage_shot.rs b/crates/piney-toppage/examples/toppage_shot.rs
+index 0dd3a24..e3936ac 100644
+--- a/crates/piney-toppage/examples/toppage_shot.rs
++++ b/crates/piney-toppage/examples/toppage_shot.rs
+@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     let mut iso_path = "work/infection/infection.iso".to_string();
+     let mut frames = 300usize;
+     let mut out = "toppage.png".to_string();
++    let mut mesh: Option<String> = None;
+     let mut presses: Vec<(usize, Buttons)> = Vec::new();
+     let mut holds: Vec<(usize, usize, Buttons)> = Vec::new();
+     let mut states: Vec<(i32, i32, i8)> = Vec::new();
+@@ -59,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+             "--iso" => iso_path = args.next().ok_or("--iso PATH")?,
+             "--frames" => frames = args.next().ok_or("--frames N")?.parse()?,
+             "--out" => out = args.next().ok_or("--out FILE")?,
++            "--mesh" => mesh = Some(args.next().ok_or("--mesh FILE")?),
+             "--parody" => parody = true,
+             "--info" => info = true,
+             "--dump" => dump = true,
+@@ -177,6 +179,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+         });
+     }
+     let mut assets = soft::Assets::new(archive);
++    if let Some(path) = &mesh {
++        std::fs::write(path, soft::export_mesh(&frame, &mut assets))?;
++        println!("mesh {path}");
++    }
+     let mut canvas = Canvas::new(frame.width as usize, frame.height as usize, frame.clear);
+     canvas.draw(&frame, &mut assets);
+     std::fs::write(&out, soft::png(frame.width as u32, frame.height as u32, &canvas.rgba()))?;
