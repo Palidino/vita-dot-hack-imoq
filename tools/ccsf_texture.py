@@ -43,10 +43,6 @@ def u32(data, offset):
     return struct.unpack_from("<I", data, offset)[0]
 
 
-def cstr(raw):
-    return raw.split(b"\x00", 1)[0].decode("ascii", "replace")
-
-
 def read_dir(image, lba, size):
     image.seek(lba * SECTOR)
     blob = image.read(size)
