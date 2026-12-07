@@ -5,9 +5,9 @@
 #include <vitaGL.h>
 
 /* The game draws into a 512x448 GS buffer. This presenter letterboxes that
- * buffer on the 960x544 Vita screen and locks 30 fps. The quad is xasc00.cmp
- * from DATA/DATA.BIN, decoded with the same CCSF palette expand piney-data
- * uses. vitaGL stands in for piney-gs. */
+ * buffer on the 960x544 Vita screen and locks 30 fps. The buffer is
+ * title1.cmp's TEX_xgttit00, the Infection logo, expanded like piney-data
+ * and centered on black. vitaGL stands in for piney-gs. */
 #define SCREEN_W 960
 #define SCREEN_H 544
 #define GAME_W 512

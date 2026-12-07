@@ -212,6 +212,39 @@ def to_rgba(psm, tw, th, pixels, colours):
     return width, height, flipped
 
 
+def object_names(scene):
+    count = u32(scene, 52)
+    index = 56 + 4 * count
+    file_count = u32(scene, index + 8)
+    object_count = u32(scene, index + 12)
+    base = index + 16
+    names = []
+    for index_object in range(object_count):
+        raw = scene[base + 32 * (file_count + index_object) : base + 32 * (file_count + index_object) + 30]
+        names.append(raw.split(b"\x00", 1)[0].decode("ascii", "replace"))
+    return names
+
+
+def place_on_frame(rgba, width, height, frame_w, frame_h):
+    """Center the texture in a black GS buffer. Alpha composites over black."""
+    frame = bytearray(frame_w * frame_h * 4)
+    origin_x = max(0, (frame_w - width) // 2)
+    origin_y = max(0, (frame_h - height) // 2)
+    copy_w = min(width, frame_w)
+    copy_h = min(height, frame_h)
+    for y in range(copy_h):
+        for x in range(copy_w):
+            src = (y * width + x) * 4
+            red, green, blue, alpha = rgba[src : src + 4]
+            scale = alpha / 255
+            dst = ((origin_y + y) * frame_w + origin_x + x) * 4
+            frame[dst] = int(red * scale)
+            frame[dst + 1] = int(green * scale)
+            frame[dst + 2] = int(blue * scale)
+            frame[dst + 3] = 255
+    return frame_w, frame_h, frame
+
+
 def load_archive(iso):
     with iso.open("rb") as image:
         image.seek(16 * SECTOR)
@@ -229,7 +262,9 @@ def load_archive(iso):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("--member", default="xasc00.cmp")
+    parser.add_argument("--member", default="title1.cmp")
+    parser.add_argument("--texture", help="TEX_ object name; default is the file's first texture")
+    parser.add_argument("--frame", help="WxH GS buffer to place the texture in, centered")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--c", type=Path, help="write a C translation unit instead of a raw image")
     parser.add_argument("--list", action="store_true")
@@ -248,10 +283,19 @@ def main():
         return
     if not textures:
         sys.exit(f"{name} has no texture")
-    object_id, clut, psm, tw, th, levels = textures[0]
+    chosen = textures[0]
+    if args.texture:
+        names = object_names(scene)
+        chosen = next((item for item in textures if names[item[0]] == args.texture), None)
+        if chosen is None:
+            sys.exit(f"{name} has no {args.texture}")
+    object_id, clut, psm, tw, th, levels = chosen
     if clut not in cluts:
         sys.exit(f"{name} texture {object_id} has no palette {clut}")
     width, height, rgba = to_rgba(psm, tw, th, levels[0], cluts[clut])
+    if args.frame:
+        frame_w, frame_h = (int(part) for part in args.frame.lower().split("x"))
+        width, height, rgba = place_on_frame(rgba, width, height, frame_w, frame_h)
     if args.c is not None:
         args.c.parent.mkdir(parents=True, exist_ok=True)
         lines = [

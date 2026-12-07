@@ -22,7 +22,9 @@ add_custom_command(
   OUTPUT "${GAME_TEX_C}"
   COMMAND python3 "${CMAKE_SOURCE_DIR}/../../tools/ccsf_texture.py"
           "${CMAKE_SOURCE_DIR}/../../disc/infection.iso"
-          --member xasc00.cmp
+          --member title1.cmp
+          --texture TEX_xgttit00
+          --frame 512x448
           --c "${GAME_TEX_C}"
   DEPENDS
     "${CMAKE_SOURCE_DIR}/../../tools/ccsf_texture.py"
