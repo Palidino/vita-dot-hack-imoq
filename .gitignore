@@ -10,4 +10,5 @@ port/presenter/build/
 
 # The game disc and anything extracted from it.
 disc/
+tools/__pycache__/
 *.iso
