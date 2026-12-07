@@ -4,8 +4,9 @@ vita-agent-use/
 modules/
 .src/
 
-# Sample build output, including the .vpk.
+# Sample and presenter build output, including .vpk files.
 samples/hello/build/
+port/presenter/build/
 
 # The game disc and anything extracted from it.
 disc/

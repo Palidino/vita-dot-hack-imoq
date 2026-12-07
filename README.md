@@ -14,12 +14,18 @@ VMODE = NTSC
 
 That is .hack//Infection, serial SLUS-20267, version 1.00. The boot ELF is `SLUS_202.67` (19223388 bytes). Game data is the usual layout: `DATA/DATA.BIN`, `STREAM/`, `PSS/`, `VOICE/`, `VOICE_E/`, and `MODULES/`.
 
-The Vita cannot run that ELF. There is no PS2 emulator to put on the console. The port that already plays this exact disc on a PC is [piney_apples](https://github.com/Toyz/piney_apples) (MIT OR Apache-2.0): a Rust rewrite of the CyberConnect2 engine that reads your own image and draws with wgpu. Infection is the part that project plays through to the staff roll. A Vita build means retargeting that engine (draw, audio, pad, and where the built game lives), not loading `SLUS_202.67` into a bubble.
+The Vita cannot run that ELF. There is no PS2 emulator on this port. The game logic to retarget is [piney_apples](https://github.com/Toyz/piney_apples) (MIT OR Apache-2.0), which already plays this disc through to the staff roll. Its `piney-draw` crate is only the frame the game hands the GS: a 512×448 buffer, uploads, and draw commands, with no GPU library. `piney-gs` is the piece that turns those frames into pixels, and it is the piece that uses wgpu. The Vita presenter replaces `piney-gs`, not the game. wgpu stays on the desktop. [vkvita](https://github.com/DrDecki/vkvita) is a poor fit for that crate: it is a Vulkan 1.0 subset, GPL-3.0, with no compute shaders, and wgpu 30 wants more than that.
 
-`tools/discinfo.py` reprints the boot file and the directory tree. It does not extract assets.
+The presenter is vitaGL (OpenGL calls on sceGxm), which is now installed in the SDK (`vitaGL` 0.0.0.r1539). The shell in `port/presenter` opens a 960×544 display, letterboxes the 512×448 game buffer, and locks 30 fps. That is the frame budget. The tight resources are RAM and VRAM: `DATA/DATA.BIN` is 136665088 bytes and is streamed, not resident. A vitaGL homebrew also needs a decrypted `libshacccg.suprx` on the console before it can draw. That file is not copied here, and this VPK does not load the disc, so the console stays unused until a build actually reads game data.
+
+`tools/discinfo.py` reprints the boot file and the directory tree. `tools/databin_scan.py` counts the gzip members in `DATA.BIN`. Neither writes assets out.
 
 ```sh
 python3 tools/discinfo.py "$HOME/Home/vita-dothack/disc/infection.iso"
+python3 tools/databin_scan.py "$HOME/Home/vita-dothack/disc/infection.iso"
+. "$HOME/Home/vita-dothack/env.sh"
+cmake -S "$HOME/Home/vita-dothack/port/presenter" -B "$HOME/Home/vita-dothack/port/presenter/build"
+cmake --build "$HOME/Home/vita-dothack/port/presenter/build"
 ```
 
 The console is not needed yet. When a VPK actually loads game data, the Vita side is: firmware 3.65 with taiHEN, VitaShell on the same Wi-Fi as this Mac, and FTP (Select in VitaShell shows the address). The vita-agent plugins already built in this tree are optional and only matter once that bridge is worth pairing.
@@ -34,7 +40,7 @@ Installed with [vdpm](https://github.com/vitasdk/vdpm) into `/Users/palidino/vit
 - Toolchain `sdk-snapshot-20260825.611.1` (built 2026-08-25)
 - `arm-vita-eabi-gcc` 15.2.0
 - vita-toolchain `c527abce028df33f5281e9ed4994c25fcef53c7d` (from `$VITASDK/version_info.txt`)
-- Installed packages: `vitasdk-core` 2026.08.1-1, `vdpm` 0.1.3-1, `taihen` 0.11-1, `zlib` 1.4-1, `libk` 0.0.0.r8.gcb74521-1
+- Installed packages: `vitasdk-core` 2026.08.1-1, `vdpm` 0.1.3-1, `taihen` 0.11-1, `zlib` 1.4-1, `libk` 0.0.0.r8.gcb74521-1, `vitaGL` 0.0.0.r1539.gee07531-1 (plus `vitaShaRK`, `SceShaccCgExt`, `libmathneon`)
 
 `taihen`, `zlib`, and `libk` were added so psp2-tooling and vita-agent-use can link. The vdpm checkout used for bootstrap is `/Users/palidino/Home/vita-dothack/.src/vdpm`.
 
