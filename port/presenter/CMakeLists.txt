@@ -17,7 +17,19 @@ set(VITA_VERSION "01.00")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2")
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
 
-add_executable(${PROJECT_NAME} main.c)
+set(GAME_TEX_C "${CMAKE_CURRENT_BINARY_DIR}/game_texture.c")
+add_custom_command(
+  OUTPUT "${GAME_TEX_C}"
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/../../tools/ccsf_texture.py"
+          "${CMAKE_SOURCE_DIR}/../../disc/infection.iso"
+          --member xasc00.cmp
+          --c "${GAME_TEX_C}"
+  DEPENDS
+    "${CMAKE_SOURCE_DIR}/../../tools/ccsf_texture.py"
+    "${CMAKE_SOURCE_DIR}/../../disc/infection.iso"
+  VERBATIM
+)
+add_executable(${PROJECT_NAME} main.c "${GAME_TEX_C}")
 target_link_libraries(${PROJECT_NAME}
   vitaGL
   vitashark
