@@ -37,6 +37,7 @@ unsafe extern "C" {
     fn glColor4ub(r: u8, g: u8, b: u8, a: u8);
     fn glTexCoord2f(u: f32, v: f32);
     fn glVertex2f(x: f32, y: f32);
+    fn glDeleteTextures(n: i32, ids: *const u32);
     fn sceCtrlPeekBufferPositive(port: i32, pad: *mut u8, count: i32) -> i32;
     fn sceKernelDelayThread(micros: u32) -> i32;
     fn sceKernelExitProcess(code: i32) -> !;
@@ -83,22 +84,44 @@ pub fn quit() -> ! {
     unsafe { sceKernelExitProcess(0) }
 }
 
+struct Kept {
+    ids: Vec<u32>,
+    /// One RGBA scratch, kept across frames. A fresh 65536-byte buffer every
+    /// time a 128×128 texture was uploaded is what aborted the Vita after
+    /// the heap had been churned for about 45 seconds.
+    scratch: Vec<u8>,
+}
+
+fn kept() -> &'static mut Kept {
+    static mut KEPT: Kept = Kept { ids: Vec::new(), scratch: Vec::new() };
+    unsafe { &mut *std::ptr::addr_of_mut!(KEPT) }
+}
+
 pub fn draw(frame: &piney_desktop::soft::Projected) {
     let frame_w = frame.width;
     let frame_h = frame.height;
     let origin_x = (SCREEN_W - frame_w) as f32 / 2.0;
     let origin_y = (SCREEN_H - frame_h) as f32 / 2.0;
     unsafe {
-        let mut ids = vec![0u32; frame.texture_count()];
-        if !ids.is_empty() {
-            glGenTextures(ids.len() as i32, ids.as_mut_ptr());
+        let kept = kept();
+        if !kept.ids.is_empty() {
+            glDeleteTextures(kept.ids.len() as i32, kept.ids.as_ptr());
+            kept.ids.clear();
+        }
+        kept.ids.resize(frame.texture_count(), 0);
+        if !kept.ids.is_empty() {
+            glGenTextures(kept.ids.len() as i32, kept.ids.as_mut_ptr());
         }
         let mut sizes = Vec::with_capacity(frame.texture_count());
-        let mut scratch = Vec::new();
-        for (i, id) in ids.iter().copied().enumerate() {
+        for i in 0..kept.ids.len() {
+            let id = kept.ids[i];
             let (w, h, texels) = frame.texture(i);
-            scratch.clear();
-            scratch.reserve_exact(texels.len() * 4);
+            let need = texels.len() * 4;
+            if kept.scratch.capacity() < need {
+                kept.scratch.reserve_exact(need);
+            }
+            kept.scratch.clear();
+            let scratch = &mut kept.scratch;
             for texel in texels {
                 let a = (u16::from(texel[3]) * 2).min(255) as u8;
                 scratch.extend_from_slice(&[texel[0], texel[1], texel[2], a]);

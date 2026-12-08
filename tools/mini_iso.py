@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build a small ISO 9660 image with the files the Vita stepper reads.
 
-The full disc stays where it is. This image has SYSTEM.CNF, DATA/GCMN.PRG
-and DATA/DATA.BIN so Iso::open on the Vita can identify the volume and
-load the archive without the rest of the 2.4 GB disc.
+The full disc stays where it is. This image has SYSTEM.CNF, DATA/DEMO.PRG,
+DATA/GCMN.PRG and DATA/DATA.BIN so the Vita title can read the demo overlay
+and the archive without the rest of the 2.4 GB disc.
 """
 
 import argparse
@@ -85,10 +85,12 @@ def build(source, dest):
         root_size = struct.unpack_from("<I", root, 10)[0]
         entries = read_dir(image, root_lba, root_size)
         cnf = take(image, entries, ["SYSTEM.CNF"])
+        demo = take(image, entries, ["DATA", "DEMO.PRG"])
         gcmn = take(image, entries, ["DATA", "GCMN.PRG"])
         data_bin = take(image, entries, ["DATA", "DATA.BIN"])
     files = {
         "SYSTEM.CNF": cnf,
+        "DATA/DEMO.PRG": demo,
         "DATA/GCMN.PRG": gcmn,
         "DATA/DATA.BIN": data_bin,
     }
@@ -107,9 +109,10 @@ def build(source, dest):
     root_blob = pad_dir([root_dot, root_dotdot, data_record, cnf_record])
     data_dot = dir_record(b"\x00", data_lba, SECTOR, True)
     data_dotdot = dir_record(b"\x01", root_lba, SECTOR, True)
+    demo_record = dir_record("DEMO.PRG", extents["DATA/DEMO.PRG"], len(files["DATA/DEMO.PRG"]), False)
     gcmn_record = dir_record("GCMN.PRG", extents["DATA/GCMN.PRG"], len(files["DATA/GCMN.PRG"]), False)
     bin_record = dir_record("DATA.BIN", extents["DATA/DATA.BIN"], len(files["DATA/DATA.BIN"]), False)
-    data_blob = pad_dir([data_dot, data_dotdot, gcmn_record, bin_record])
+    data_blob = pad_dir([data_dot, data_dotdot, demo_record, gcmn_record, bin_record])
     volume = bytearray(SECTOR)
     volume[0] = 1
     volume[1:6] = b"CD001"
