@@ -1,4 +1,4 @@
-//! vitaGL playback of one `PFR2` mesh from `piney_desktop::soft::export_mesh`.
+//! vitaGL playback of one projected top-page frame.
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
@@ -6,33 +6,6 @@ use std::ffi::c_void;
 const SCREEN_W: i32 = 960;
 const SCREEN_H: i32 = 544;
 const START: u32 = 0x8;
-
-#[repr(C)]
-struct Tex {
-    rgba: *const u8,
-    w: i32,
-    h: i32,
-    id: u32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct Vert {
-    x: f32,
-    y: f32,
-    u: f32,
-    v: f32,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
-}
-
-struct Tri {
-    tex: u16,
-    blend: u8,
-    v: [Vert; 3],
-}
 
 unsafe extern "C" {
     fn vglInitExtended(pool: i32, w: i32, h: i32, ram: i32, msaa: i32) -> u8;
@@ -110,102 +83,71 @@ pub fn quit() -> ! {
     unsafe { sceKernelExitProcess(0) }
 }
 
-pub fn draw(mesh: &[u8]) {
-    if mesh.len() < 16 || &mesh[..4] != b"PFR2" {
-        return;
-    }
-    let frame_w = u16::from_le_bytes(mesh[4..6].try_into().unwrap()) as i32;
-    let frame_h = u16::from_le_bytes(mesh[6..8].try_into().unwrap()) as i32;
-    let ntex = u16::from_le_bytes(mesh[12..14].try_into().unwrap()) as usize;
-    let mut p = 14usize;
-    let mut textures: Vec<Tex> = Vec::with_capacity(ntex);
-    for _ in 0..ntex {
-        if p + 6 > mesh.len() {
-            return;
-        }
-        let w = u16::from_le_bytes(mesh[p + 2..p + 4].try_into().unwrap()) as i32;
-        let h = u16::from_le_bytes(mesh[p + 4..p + 6].try_into().unwrap()) as i32;
-        let bytes = (w * h * 4) as usize;
-        let rgba = mesh[p + 6..].as_ptr();
-        p += 6 + bytes;
-        textures.push(Tex { rgba, w, h, id: 0 });
-    }
-    if p + 4 > mesh.len() {
-        return;
-    }
-    let ntri = u32::from_le_bytes(mesh[p..p + 4].try_into().unwrap()) as usize;
-    p += 4;
+pub fn draw(frame: &piney_desktop::soft::Projected) {
+    let frame_w = frame.width;
+    let frame_h = frame.height;
     let origin_x = (SCREEN_W - frame_w) as f32 / 2.0;
     let origin_y = (SCREEN_H - frame_h) as f32 / 2.0;
     unsafe {
-        let mut ids = vec![0u32; textures.len()];
+        let mut ids = vec![0u32; frame.texture_count()];
         if !ids.is_empty() {
             glGenTextures(ids.len() as i32, ids.as_mut_ptr());
         }
-        for (tex, id) in textures.iter_mut().zip(ids.iter().copied()) {
-            tex.id = id;
-            glBindTexture(GL_TEXTURE_2D, tex.id);
+        let mut sizes = Vec::with_capacity(frame.texture_count());
+        let mut scratch = Vec::new();
+        for (i, id) in ids.iter().copied().enumerate() {
+            let (w, h, texels) = frame.texture(i);
+            scratch.clear();
+            scratch.reserve_exact(texels.len() * 4);
+            for texel in texels {
+                let a = (u16::from(texel[3]) * 2).min(255) as u8;
+                scratch.extend_from_slice(&[texel[0], texel[1], texel[2], a]);
+            }
+            glBindTexture(GL_TEXTURE_2D, id);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexImage2D(
                 GL_TEXTURE_2D,
                 0,
                 GL_RGBA as i32,
-                tex.w,
-                tex.h,
+                i32::from(w),
+                i32::from(h),
                 0,
                 GL_RGBA,
                 GL_UNSIGNED_BYTE,
-                tex.rgba.cast(),
+                scratch.as_ptr().cast(),
             );
+            sizes.push((i32::from(w), i32::from(h), id));
         }
         glClearColor(0.0, 0.0, 0.0, 1.0);
         glClear(GL_COLOR_BUFFER_BIT);
         let mut blend = 255u8;
-        for _ in 0..ntri {
-            if p + 3 + 60 > mesh.len() {
-                break;
-            }
-            let tex = u16::from_le_bytes(mesh[p..p + 2].try_into().unwrap());
-            let mode = mesh[p + 2];
-            p += 3;
-            let mut verts = [Vert { x: 0.0, y: 0.0, u: 0.0, v: 0.0, r: 0, g: 0, b: 0, a: 0 }; 3];
-            for vert in &mut verts {
-                vert.x = f32::from_le_bytes(mesh[p..p + 4].try_into().unwrap());
-                vert.y = f32::from_le_bytes(mesh[p + 4..p + 8].try_into().unwrap());
-                vert.u = f32::from_le_bytes(mesh[p + 8..p + 12].try_into().unwrap());
-                vert.v = f32::from_le_bytes(mesh[p + 12..p + 16].try_into().unwrap());
-                vert.r = mesh[p + 16];
-                vert.g = mesh[p + 17];
-                vert.b = mesh[p + 18];
-                vert.a = mesh[p + 19];
-                p += 20;
-            }
-            if mode != blend {
-                blend = mode;
-                if mode == 1 {
+        for tri in frame.tris() {
+            if tri.blend != blend {
+                blend = tri.blend;
+                if tri.blend == 1 {
                     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
                 } else {
                     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                 }
             }
-            let textured = (tex as usize) < textures.len();
+            let textured = (tri.tex as usize) < sizes.len();
             if textured {
                 glEnable(GL_TEXTURE_2D);
-                glBindTexture(GL_TEXTURE_2D, textures[tex as usize].id);
+                glBindTexture(GL_TEXTURE_2D, sizes[tri.tex as usize].2);
             } else {
                 glDisable(GL_TEXTURE_2D);
             }
             glBegin(GL_TRIANGLES);
-            for vert in &verts {
-                let (u, v) = if textured && textures[tex as usize].w > 0 {
-                    (vert.u / textures[tex as usize].w as f32, vert.v / textures[tex as usize].h as f32)
+            for (xyz, rgb) in tri.xyz.iter().zip(tri.rgb) {
+                let (u, v) = if textured && sizes[tri.tex as usize].0 > 0 {
+                    (xyz[2] / sizes[tri.tex as usize].0 as f32, xyz[3] / sizes[tri.tex as usize].1 as f32)
                 } else {
                     (0.0, 0.0)
                 };
-                glColor4ub(vert.r, vert.g, vert.b, vert.a);
+                glColor4ub(rgb[0], rgb[1], rgb[2], rgb[3]);
                 glTexCoord2f(u, v);
-                glVertex2f(origin_x + vert.x, origin_y + vert.y);
+                glVertex2f(origin_x + xyz[0], origin_y + xyz[1]);
             }
             glEnd();
         }

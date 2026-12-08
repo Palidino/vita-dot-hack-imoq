@@ -38,7 +38,7 @@ fn main() {
         }
         let frame = page.step(&pad);
         let _ = page.take_requests();
-        let mesh = soft::export_mesh(&frame, &mut assets);
-        present::draw(&mesh);
+        let drawn = soft::project(&frame, &mut assets);
+        present::draw(&drawn);
     }
 }
