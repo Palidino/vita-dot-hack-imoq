@@ -148,6 +148,13 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
   Title, desktop and movies stay 4:3. `ux0:data/dothack/narrow` turns it
   off. Town walk unchanged: 30 fps, gl 5.7 ms. Mode flag files not in use
   are kept in `ux0:data/dothack/flags/`.
+- The field HUD goes to the screen's edges when wide: `piney_desktop::
+  HUD_WIDE` (frame pixels, ~83; set by vita-step in The World) moves the
+  field UI's packets by their HUD-scale anchor (left anchors left, right
+  anchors right; centre and 3D-pinned ones stay), the minimap right
+  (`map::area_frame`), and widens the sprite cull (`sprite.rs`) by it.
+  The pixel check (`check.rs`) runs once a run: every 300 frames it held
+  the screen 1.4-2.4 s, the "pauses" seen in test runs.
 
 ## Next
 
