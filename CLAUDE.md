@@ -1,0 +1,155 @@
+# vita-dothack
+
+Porting .hack//Infection (PS2, SLUS-20267) to the PS Vita. The game logic is
+piney_apples (`.src/piney_apples`, a Rust reimplementation that plays the disc);
+the Vita runner is its crate `crates/vita-step`. README.md has the setup history
+(VitaSDK in `~/vitasdk`, `env.sh`, psp2-tooling, vita-agent-use).
+
+## State (2026-12-07, evening)
+
+- `vita-step` runs piney-game's `Session` (title -> desktop -> The World), not
+  just the title. The old build's New Game fade-to-black was the title's
+  `ChangeRequest(3, 7)` going unhandled.
+- piney-game / piney-gs / piney-audio build without wgpu, winit, cpal and the pad
+  libraries when their default `window` / `gpu` / `output` features are off;
+  vita-step depends on them that way. The desktop build is unchanged.
+- Drawing is on the GPU: `piney_desktop::soft::batch` turns a frame into
+  clip-space triangles with GS state; `crates/vita-step/src/gl_draw.rs` draws it
+  with fixed-function GL (vitaGL on the Vita). Checked on Linux against the CPU
+  GS through OSMesa (`examples/gl_probe.rs`, `--features osmesa`): title,
+  ALTIMIT boot stream and name entry match.
+- Not done: sound, frame-buffer effects (blur, transitions), shadows, fog.
+- Runs on the console (2026-12-07): logos, opening movie, title, New Game,
+  the ALTIMIT stream, name entry, the desktop. Not yet into The World.
+  vitaGL r1539 has every GL call gl_draw.rs uses.
+- Fixed on the console: newlib's 32-bit `off_t` (std's seek/pread/metadata
+  wrap past 2 GiB; `piney_data::disc_file` reads the disc with sceIo 64-bit
+  calls); a GPU texture budget (`gl_draw::BUDGET`, LRU); newlib heap 192 MB
+  (`_newlib_heap_size_user` in vita-step's main.rs; default is 128 MB); PSS
+  demux allocates each stream once (OPENING.PSS is 73 MB, read whole).
+- Batch fixes: an upload's hash once a frame, not once a prim; a file's
+  texture -> CLUT table made once (`FileData::tex_cluts`; `material_texture`
+  had re-read every texel of the file once a model material a frame). Same
+  output (`examples/batch_probe.rs` digest), 12-40x faster on the Mac.
+  CPU 444 MHz, bus/GPU 222 (`present::init`).
+- Vita timings now (step/batch/gl ms): title menu 2.6/2.3/0.7 (59 fps),
+  desktop 6.6/15/3.4 (40 fps), boot stream 34/9/2 (18 fps), Mac Anu opening
+  cutscene 56/14/2 (12 fps). Next cost: piney-game's step in the field.
+  The timing line also prints `loads` (asset reads in the batch) and a warm
+  re-batch of the 300th frame.
+- Models in the batch now come from `piney_gs::convert::mmat` (the wgpu
+  renderer's geometry; `convert` builds without the `gpu` feature): bone and
+  skin mmats through their nodes, lighting, near-plane cut, vertex edits.
+  The old path drew characters wrong or not at all. Mac Anu is 33-57k model
+  triangles a frame. `examples/field_probe.rs` (OSMesa, `LIBRARY_PATH=
+  /opt/homebrew/lib`) draws gl_draw beside the wgpu reference in the town.
+- `piney_data::field::ee` add/mul/div/from_int on 64-bit integers (were
+  i128/u128, very slow on the Vita's 32-bit ARM; over half of the field
+  step on the Mac profile). Bit-exact: randomized test against the 128-bit
+  forms; `examples/step_profile.rs` gives identical state.
+- `screen capture` gives `frame_unavailable` once vitaGL draws; read the TTY.
+- 2026-12-08: characters draw in the Mac Anu opening cutscene. There it is
+  step 52-68 / batch 120 (convert::mmat 91, to-GL 23) / gl 8-13 ms, ~5 fps.
+  `src/bench.rs` runs at boot when `ux0:data/dothack/bench` exists (plain
+  ops, then 150 opening frames; `examples/bench.rs` is the Mac's side);
+  `ux0:data/dothack/opening` boots straight into that cutscene
+  (`Session::new_game_opening`).
+- What the bench showed: dependent float chains are ~50-75x slower than the
+  Mac (f64 worse), so the batch's CPU vertex work is the cost, not one bad
+  call. Fixed on the way: newlib malloc's kernel lock (1 us an alloc/free;
+  `small_alloc.rs`, blocks <= 1 KB), compiler_builtins' slow memcpy
+  (`aeabi_mem.rs` -> sceClib*), `clip_near`'s Vec a triangle (22k allocs a
+  frame), ee add/mul/div/from_int on 32-bit ints only. Batch digest and
+  step state unchanged on the Mac. `__sce_headroom` (.cargo/config.toml)
+  keeps vita-elf-create from failing when the code ends near a 64 KB line.
+
+## Build and deploy
+
+- `sh port/vita-step/build.sh [--probe]` -> `port/vita-step/build/infection-step.vpk`
+  plus `port/vita-step/build/ux0/data/dothack/` (port data in `piney/`, made by
+  piney-build from the disc; `card/`). `--probe` first runs
+  `new_game_probe` on the Mac (New Game into name entry, PNGs).
+- On the card, `ux0:data/dothack/`: `infection.iso` (the whole disc),
+  `piney/`, `card/`. `PINEY_HOME` is set to `ux0:data/dothack/piney` by vita-step.
+- Upload: VitaShell USB mode only (a Wi-Fi `fs upload` crashed the Vita), then
+  vita-agent-use (`vita-agent-use/`, see its AGENTS.md: start `serve`, check
+  `server status`) to launch, read stdout and debug. vita-step prints step /
+  batch / GL times every 300 frames. L + R + SELECT + START quits.
+
+- 2026-12-08 (late): models draw through vitaGL shaders (`gl_models.rs`):
+  rigid, bone, skin (2 entries, 48 nodes) and morph mmats with up to two
+  targets (`MORPH_TARGETS`). No mmat in the opening is converted on the
+  CPU now. The opening cutscene holds 30 fps on the Vita once it has
+  loaded: step 19.5, batch 2.8, gl 3.9 ms. The first 300 frames, which
+  load the scene, average about 20 fps.
+- Town (`ux0:data/dothack/town` flag file: `Session::new_game_in_town`,
+  Kite runs straight forward, from (0, 5600) to (64, -6228) in ~600
+  frames, then stands at the far end; step_profile does the same unless
+  given `turn`; `LAPS=k` repeats the run for sampling). Running, frames
+  300-600: 27 fps (step 17.3, batch 5.2, gl 6.7 ms; ~29 ms of work, so
+  some frames miss the 33.3 ms vsync). Standing at the far end: 30 fps
+  (step 15.4, batch 4.3, gl 5.7 ms).
+- Pose costs cut, game state unchanged on the Mac: each track's local
+  is worked out once per draw (`Animation::track_locals_at`, shared by
+  `Play::instances_from` / `worlds_from`); `piney_desktop::
+  EXACT_DRAW_MATRICES` (off in vita-step) multiplies matrices that are
+  only drawn in native floats (`vu0::mul_matrix_native`, `draw_mul`).
+  Still exact even then: the tracks' own keys and locals (`Track::at`,
+  `Pose::bits`), the biggest pose cost left. The step was mostly characters'
+  bone matrices (`chara::pose`) in exact EE arithmetic. `Body::draw` and
+  `anm_pieces` now build the instances once (`Play::worlds_from`);
+  `Actor::hand_now` walks one parent chain (`Play::world_of`,
+  bit-identical to `worlds`; `PINEY_CHECK_WORLD_OF=1` asserts it).
+  The step skips shadows and the water's screen UVs, which gl_draw doesn't
+  draw (`piney_desktop::SHADOWS_DRAWN` and `FRAME_TEXTURES_DRAWN`, turned
+  off in vita-step; game state is unchanged per the bench digest and the
+  step_profile walk). **vitaGL's GLSL `int()` rounds, it doesn't
+  truncate:** `int(n + 0.5)` gave n + 1 for odd n, which stretched skin
+  triangles. Use `int(floor(x))`. With the bench flag file on the card,
+  vita-step's `check.rs` draws a frame with each mmat kind on the GPU and
+  prints the pixels that differ from the CPU picture; `field_probe`
+  `CHECK=N` runs the same check on the Mac. The bench also prints
+  portable digests, which should match the Mac's (the old digest can't,
+  since `usize` widths differ).
+- 2026-12-08 (night): the town walk holds 30 fps, no frame over the
+  33.3 ms budget in frames 20-320, 300-600 or standing (worst 33.3, 29.4,
+  23.4 ms; step 13.6/12.1/11.1, batch 5.9/5.2/4.5, gl 5.8/5.2/4.8). What
+  did it:
+  - Draw-only native floats when `EXACT_DRAW_MATRICES` is off: model
+    lights (`light::light_regs_native`, check `PINEY_CHECK_LIGHTS=1`) and
+    the drawn tracks (`Animation::track_locals_native`, `pose::drawn_tracks`,
+    check `PINEY_CHECK_TRACKS=1`). Game state stays exact.
+  - Exact but cheaper: `Play::world_of` evaluates only the node's chain;
+    feet use it; `Animation::cache` keeps entry tracks and parents.
+  - The session hands its frame to vita-step and gets it back
+    (`set_returns_frames` / `return_frame`) instead of cloning it a frame.
+  - Ahead-of-time assets: every archive inflate is noted
+    (`archive::NOTE_INFLATED`); vita-step preloads the file, builds its
+    meshes and uploads its textures then. Files the batch reads first
+    queue in `Ahead` and are made in the frame time left before the swap.
+  - Morph meshes: one base buffer plus a difference buffer per target, not
+    a buffer per target pair. Skin node matrices are shared by a model's
+    mmats. Alpha-tested draws skip the failing pass when no fragment can
+    fail (`ONE_PASS_WHEN_NONE_FAIL`; the texture's least alpha is worked
+    out when it is decoded, not when first drawn - that was a 9 ms hitch).
+  - Bench-mode diagnostics (flag file `bench`): `piney_data::prof` scopes
+    (16 slots) and per-frame lines for slow steps, GL, reads and preloads.
+    Per-mesh scopes cost ~3 ms a frame on the Vita: keep them out of the
+    batch's model loop.
+  - Bench digests now: batch `8f770effa6cc9be7`; portable verts
+    `4f35885ccb2d11be` draws `5d4108eb7aaa8487` meshes `596dc5a1c4d8c200`
+    buffers `1b59982223115b75`. GPU check: 0 pixels off.
+
+## Next
+
+1. The World at 30 fps needs step + batch + gl under 33 ms. Batch: move
+   model vertex work (skin, light, project) to the GPU - static vertex
+   buffers per mmat and a vitaGL vertex shader - instead of convert::mmat
+   on the CPU. Step (52-68 ms): profile on the console (libperf, needs its
+   kernel plugin in the tai config: ask first). The save card stays empty
+   so far: every test replays New Game.
+2. Logos/movie step ~55 ms (PSS decode on the CPU).
+3. Sound (piney-audio's mixer rendered headless into sceAudio), then the
+   frame-buffer effects.
+4. Unused leftovers of the title-only stepper in `port/vita-step` (`src/`,
+   `Cargo.toml`, patches, `game.iso`) can go.
