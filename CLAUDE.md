@@ -155,6 +155,13 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
   (`map::area_frame`), and widens the sprite cull (`sprite.rs`) by it.
   The pixel check (`check.rs`) runs once a run: every 300 frames it held
   the screen 1.4-2.4 s, the "pauses" seen in test runs.
+- LiveArea and splash: `port/vita-step/art/` holds the original pictures,
+  `port/vita-step/sce_sys/` the 8-bit indexed PNGs the Vita takes (icon0
+  128x128, pic0 960x544, livearea bg 840x500 and startup 280x158, with
+  template.xml), made with ffmpeg's palettegen. build.sh packs them and
+  `splash.rgb` (pic0 as raw RGB), which `present::splash` draws right
+  after vitaGL starts until the game's first frame. LiveArea changes need
+  the VPK installed (`app install`), not just the eboot.
 
 ## Next
 
