@@ -54,6 +54,18 @@ use piney_input::Pad;
 /// shadow code), so the game steps the same.
 pub static SHADOWS_DRAWN: AtomicBool = AtomicBool::new(true);
 
+/// Not the game's: how far (frame pixels, f32 bits) the field HUD's corner
+/// parts move out toward the screen's sides, for a renderer that shows
+/// more than the frame's width (vita-step's widescreen): the parts at the
+/// left to the left, those at the right to the right. 0 by default; the
+/// game steps the same.
+pub static HUD_WIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// [`HUD_WIDE`] as pixels.
+pub fn hud_wide() -> f32 {
+    f32::from_bits(HUD_WIDE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Not the game's: whether the renderer draws models textured with a copy
 /// of the frame buffer (the towns' water). Off, the water's screen-point
 /// texture coordinates (`waterUVModifi2`) are not worked out: only that

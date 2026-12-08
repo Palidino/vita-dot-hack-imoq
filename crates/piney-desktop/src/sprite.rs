@@ -149,7 +149,10 @@ impl Sprite {
                 }
                 main
             };
-            if x > CULL_X1 || x + w < XYOFFSET_X || y > CULL_Y1 || y + h < XYOFFSET_Y {
+            // Not the game's: the cull widened by the HUD's move out
+            // ([`crate::HUD_WIDE`]; 1/16 pixels), 0 but in a wide view.
+            let m = (crate::hud_wide() * 16.0) as i32;
+            if x > CULL_X1 + m || x + w < XYOFFSET_X - m || y > CULL_Y1 || y + h < XYOFFSET_Y {
                 continue;
             }
             let mut prim = sprite_prim(
@@ -226,7 +229,10 @@ impl Sprite {
             }
         };
         let off =
-            |(x, y): (i32, i32), w: i32, h: i32| x > CULL_X1 || x + w < XYOFFSET_X || y > CULL_Y1 || y + h < XYOFFSET_Y;
+            |(x, y): (i32, i32), w: i32, h: i32| {
+                let m = (crate::hud_wide() * 16.0) as i32;
+                x > CULL_X1 + m || x + w < XYOFFSET_X - m || y > CULL_Y1 || y + h < XYOFFSET_Y
+            };
         for (pass, pts) in passes.into_iter().enumerate() {
             if self.queued.len() >= self.packet_max {
                 break;

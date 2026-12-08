@@ -78,6 +78,10 @@ fn main() {
     // WIDE=1: vita-step's widescreen view of The World.
     let wide = std::env::var_os("WIDE").is_some().then_some((W as i32, H as i32));
     let view = gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32, wide };
+    if wide.is_some() {
+        let hud = 256.0 * (view.wide_scale().recip() - 1.0);
+        piney_desktop::HUD_WIDE.store(f32::to_bits(hud), std::sync::atomic::Ordering::Relaxed);
+    }
 
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");

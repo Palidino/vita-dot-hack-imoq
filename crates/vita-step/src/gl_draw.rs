@@ -528,7 +528,13 @@ impl Renderer {
                 let x1 = ((f32::from(s.scissor.x1) + 1.0) * sx).ceil() as i32;
                 let y0 = (f32::from(s.scissor.y0) * sy).floor() as i32;
                 let y1 = ((f32::from(s.scissor.y1) + 1.0) * sy).ceil() as i32;
-                let (x0, x1) = (x0.clamp(0, view.w), x1.clamp(0, view.w));
+                // Wide, a scissor may reach past the frame to the window's
+                // sides (the HUD's parts moved out there).
+                let (lo, hi) = match view.wide {
+                    Some((w, _)) => (-view.x, w - view.x),
+                    None => (0, view.w),
+                };
+                let (x0, x1) = (x0.clamp(lo, hi), x1.clamp(lo, hi));
                 let (y0, y1) = (y0.clamp(0, view.h), y1.clamp(0, view.h));
                 // Wide, a scissor over the frame's whole width is the
                 // window's.

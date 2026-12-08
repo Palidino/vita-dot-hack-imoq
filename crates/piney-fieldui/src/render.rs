@@ -131,6 +131,13 @@ fn shrink(a: Option<f32>, k: f32, d: f32, size: f32, c: f32) -> (f32, f32, f32) 
 /// scale ([`crate::spr::Anchor`]).
 fn packet(s: &mut Sprite, p: &Packet, view: &piney_desktop::view::LayerView, k: f32) {
     let (dx, sx, cx) = shrink(p.anchor.x, k, p.dx, p.sx, p.cx);
+    // Not the game's: a part at a side out to the screen's side
+    // ([`piney_desktop::HUD_WIDE`]).
+    let dx = match p.anchor.x {
+        Some(a) if a < 256.0 => dx - piney_desktop::hud_wide(),
+        Some(a) if a > 256.0 => dx + piney_desktop::hud_wide(),
+        _ => dx,
+    };
     let (dy, sy, cy) = shrink(p.anchor.y, k, p.dy, p.sy, p.cy);
     let pulled = |a: Option<f32>| if a.is_some() && k != 1.0 { 0.5 } else { 0.0 };
     s.uv_inset = [pulled(p.anchor.x), pulled(p.anchor.y)];

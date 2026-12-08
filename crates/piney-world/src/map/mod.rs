@@ -267,7 +267,24 @@ pub fn area_frame(area: &mut dyn crate::area::AreaMap, f: &mut crate::area::MapF
     let mark = f.ctx.layers.mark();
     let status = area.minimap(f);
     hud_shrink(f.ctx, &mark, f.st.hud_scale);
+    let wide = piney_desktop::hud_wide();
+    if wide != 0.0 {
+        f.ctx.layers.map_since(&mark, |c| shift_x(c, wide));
+    }
     status
+}
+
+/// Not the game's: a drawn primitive moved `dx` frame pixels across, its
+/// scissor with it (the map out to the screen's right,
+/// [`piney_desktop::HUD_WIDE`]).
+fn shift_x(c: &mut piney_draw::Cmd, dx: f32) {
+    let piney_draw::Cmd::Prim(p) = c else { return };
+    for v in &mut p.verts {
+        v.x += dx;
+    }
+    let s = &mut p.state.scissor;
+    let at = |v: u16| (f32::from(v) + dx).round().clamp(0.0, 4095.0) as u16;
+    (s.x0, s.x1) = (at(s.x0), at(s.x1));
 }
 
 /// `WORLD::DrawMiniMap`: out of battle the portals and fountain on the

@@ -304,6 +304,7 @@ fn main() {
     let mut stats = Stats::default();
     let walk = Path::new(TOWN).exists();
     let mut frame_no = 0u64;
+    let mut checked = false;
     loop {
         let raw = present::poll();
         if raw.buttons.bits() & QUIT.bits() == QUIT.bits() {
@@ -316,6 +317,11 @@ fn main() {
             raw
         };
         pad.read(&raw);
+        // The field HUD's corner parts out to the screen's sides when The
+        // World is drawn wide: the window's extra width a side, in frame
+        // pixels.
+        let hud = if wide && session.in_area() { 256.0 * (present::wide_view().wide_scale().recip() - 1.0) } else { 0.0 };
+        piney_desktop::HUD_WIDE.store(f32::to_bits(hud), std::sync::atomic::Ordering::Relaxed);
         let p0 = piney_data::prof::snapshot();
         let t0 = std::time::Instant::now();
         let frame = session.step(&pad);
@@ -438,6 +444,7 @@ fn main() {
             gpu.times = Default::default();
         }
         if stats.frames == STATS_EVERY {
+            let gap0 = std::time::Instant::now();
             // The last frame batched again, everything it reads now kept:
             // the batch's own work without the reads.
             let w0 = std::time::Instant::now();
@@ -490,9 +497,18 @@ fn main() {
             }
             }
             stats = Stats::default();
-            if gpu_models && Path::new(BENCH).exists() {
+            let gap1 = std::time::Instant::now();
+            // The pixel check once a run, at the first window's end: it
+            // draws the frame again on the CPU and holds the screen 1-2 s.
+            if gpu_models && !checked && Path::new(BENCH).exists() {
+                checked = true;
                 check::gpu_check(&frame, &mut assets, &mut gpu, view);
             }
+            println!(
+                "vita-step: between frames {frame_no}: stats and logs {:.1} ms, gpu check {:.1} ms",
+                (gap1 - gap0).as_secs_f64() * 1e3,
+                gap1.elapsed().as_secs_f64() * 1e3
+            );
         }
         // Drawn: the session keeps it as the picture on screen.
         session.return_frame(frame);
