@@ -1,0 +1,573 @@
+//! A [`Batch`] drawn with fixed-function GL 1.x and nothing else: client
+//! vertex arrays, GL_MODULATE, glBlendFuncSeparate / glBlendEquation (no
+//! glBlendColor: the batch puts a fixed blend alpha in the vertices),
+//! glAlphaFunc, the depth test and glScissor. On the Vita those are vitaGL's;
+//! the `gl_probe` example links the same file against Mesa's OSMesa to check
+//! the pictures on a PC.
+//!
+//! Textures are uploaded the first time a batch names them and kept on the
+//! GPU by their key; one not drawn for [`KEEP_FRAMES`] frames is deleted,
+//! and past [`BUDGET`] bytes the least recently drawn go first. A movie's
+//! frames are uploads with keys of their own (one ~0.9 MB texture a frame),
+//! which filled the Vita's video memory in a few seconds and stalled vitaGL.
+#![allow(unsafe_code)]
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+
+use piney_desktop::soft::batch::{Batch, Equation, Factor, GlBlend, GlState, GlVertex};
+use piney_draw::{Compare, ZTest};
+
+#[path = "gl_models.rs"]
+mod models;
+
+/// A texture not drawn for this many frames is deleted from the GPU.
+pub const KEEP_FRAMES: u64 = 600;
+
+/// How long a texture uploaded before its first draw is kept as if just
+/// drawn ([`Renderer::preupload`]): two minutes.
+pub const PREUPLOAD_GRACE: u64 = 3600;
+
+/// Texel bytes kept on the GPU before the least recently drawn textures
+/// are deleted (never one drawn this frame).
+pub const BUDGET: usize = 48 << 20;
+
+unsafe extern "C" {
+    fn glViewport(x: i32, y: i32, w: i32, h: i32);
+    fn glScissor(x: i32, y: i32, w: i32, h: i32);
+    fn glEnable(cap: u32);
+    fn glDisable(cap: u32);
+    fn glClear(mask: u32);
+    fn glFinish();
+    fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, out: *mut c_void);
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClearDepth(d: f64);
+    fn glBlendFuncSeparate(src_rgb: u32, dst_rgb: u32, src_alpha: u32, dst_alpha: u32);
+    fn glBlendEquation(mode: u32);
+    fn glAlphaFunc(func: u32, reference: f32);
+    fn glDepthFunc(func: u32);
+    fn glDepthMask(flag: u8);
+    fn glColorMask(r: u8, g: u8, b: u8, a: u8);
+    fn glMatrixMode(mode: u32);
+    fn glLoadIdentity();
+    fn glGenTextures(n: i32, ids: *mut u32);
+    fn glDeleteTextures(n: i32, ids: *const u32);
+    fn glBindTexture(target: u32, id: u32);
+    fn glTexParameteri(target: u32, pname: u32, param: i32);
+    fn glTexEnvi(target: u32, pname: u32, param: i32);
+    fn glTexImage2D(
+        target: u32,
+        level: i32,
+        internal: i32,
+        w: i32,
+        h: i32,
+        border: i32,
+        format: u32,
+        ty: u32,
+        data: *const c_void,
+    );
+    fn glEnableClientState(array: u32);
+    fn glVertexPointer(size: i32, ty: u32, stride: i32, ptr: *const c_void);
+    fn glTexCoordPointer(size: i32, ty: u32, stride: i32, ptr: *const c_void);
+    fn glColorPointer(size: i32, ty: u32, stride: i32, ptr: *const c_void);
+    fn glDrawArrays(mode: u32, first: i32, count: i32);
+    fn glDisableClientState(array: u32);
+}
+
+const GL_TRIANGLES: u32 = 0x0004;
+const GL_NEVER: u32 = 0x0200;
+const GL_LESS: u32 = 0x0201;
+const GL_EQUAL: u32 = 0x0202;
+const GL_LEQUAL: u32 = 0x0203;
+const GL_GREATER: u32 = 0x0204;
+const GL_NOTEQUAL: u32 = 0x0205;
+const GL_GEQUAL: u32 = 0x0206;
+const GL_ALWAYS: u32 = 0x0207;
+const GL_ZERO: u32 = 0;
+const GL_ONE: u32 = 1;
+const GL_SRC_ALPHA: u32 = 0x0302;
+const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+const GL_DST_ALPHA: u32 = 0x0304;
+const GL_ONE_MINUS_DST_ALPHA: u32 = 0x0305;
+const GL_CONSTANT_ALPHA: u32 = 0x8003;
+const GL_ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004;
+const GL_FUNC_ADD: u32 = 0x8006;
+const GL_FUNC_SUBTRACT: u32 = 0x800A;
+const GL_FUNC_REVERSE_SUBTRACT: u32 = 0x800B;
+const GL_DEPTH_TEST: u32 = 0x0B71;
+const GL_ALPHA_TEST: u32 = 0x0BC0;
+const GL_BLEND: u32 = 0x0BE2;
+const GL_SCISSOR_TEST: u32 = 0x0C11;
+const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+const GL_DEPTH_BUFFER_BIT: u32 = 0x0100;
+const GL_PROJECTION: u32 = 0x1701;
+const GL_MODELVIEW: u32 = 0x1700;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_NEAREST: i32 = 0x2600;
+const GL_LINEAR: i32 = 0x2601;
+const GL_REPEAT: i32 = 0x2901;
+const GL_CLAMP_TO_EDGE: i32 = 0x812F;
+const GL_TEXTURE_ENV: u32 = 0x2300;
+const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
+const GL_MODULATE: i32 = 0x2100;
+const GL_RGBA: u32 = 0x1908;
+const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_FLOAT: u32 = 0x1406;
+const GL_VERTEX_ARRAY: u32 = 0x8074;
+const GL_COLOR_ARRAY: u32 = 0x8076;
+const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
+
+/// Where the picture goes in the window: GL's bottom-left origin.
+#[derive(Clone, Copy, Debug)]
+pub struct Viewport {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Widescreen: the whole window (its width and height), which the
+    /// picture fills at the scale it has in `x`..`w` - 3D past the frame's
+    /// sides shows at the window's sides, 2D stays the frame's shape in
+    /// the middle but for a piece spanning the whole frame (a fade, a
+    /// flash), which spans the window.
+    pub wide: Option<(i32, i32)>,
+}
+
+impl Viewport {
+    /// The clip-space x scale that keeps the frame's own scale over the
+    /// whole window (1 when not wide).
+    pub fn wide_scale(&self) -> f32 {
+        self.wide.map_or(1.0, |(w, _)| self.w as f32 / w as f32)
+    }
+}
+
+/// Whether clip-space triangle `t` is 2D and spans the frame's whole
+/// width: drawn across the whole window when wide if untextured (a fade, a
+/// flash, a cutscene's bars; a movie or a picture keeps its shape).
+fn spans_frame(t: &[GlVertex]) -> bool {
+    t.iter().all(|v| v.pos[3] == 1.0)
+        && t.iter().any(|v| v.pos[0] <= -0.99)
+        && t.iter().any(|v| v.pos[0] >= 0.99)
+}
+
+/// The textures on the GPU, and the frame count that ages them.
+#[derive(Default)]
+pub struct Renderer {
+    /// key -> (GL id, (linear, clamp) last set, frame last drawn, bytes).
+    textures: HashMap<u64, (u32, Option<(bool, bool)>, u64, usize)>,
+    /// The bytes of every texture held.
+    bytes: usize,
+    frame: u64,
+    /// GL state as last set, so a run with the same state sets nothing.
+    last: Option<GlState>,
+    /// The batch's GPU-placed models ([`models`]).
+    models: models::Models,
+    /// Where the draws' time goes, summed until [`Renderer::take_times`]:
+    /// (seconds, calls) of texture uploads, state setting, model draws and
+    /// prim draws, and the clear and set-up before them.
+    pub times: GlTimes,
+    /// Whether [`Renderer::times`] is kept (its clock costs ~1 us a read on
+    /// the Vita, twice a draw).
+    pub profile: bool,
+    /// The batch's vertices with x scaled for a wide view.
+    wide_verts: Vec<GlVertex>,
+}
+
+/// [`Renderer::times`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GlTimes {
+    pub upload: (f64, u32),
+    pub state: (f64, u32),
+    pub models: (f64, u32),
+    pub prims: (f64, u32),
+    pub setup: (f64, u32),
+}
+
+fn factor(f: Factor) -> u32 {
+    match f {
+        Factor::Zero => GL_ZERO,
+        Factor::One => GL_ONE,
+        Factor::SrcAlpha => GL_SRC_ALPHA,
+        Factor::OneMinusSrcAlpha => GL_ONE_MINUS_SRC_ALPHA,
+        Factor::DstAlpha => GL_DST_ALPHA,
+        Factor::OneMinusDstAlpha => GL_ONE_MINUS_DST_ALPHA,
+        Factor::ConstAlpha => GL_CONSTANT_ALPHA,
+        Factor::OneMinusConstAlpha => GL_ONE_MINUS_CONSTANT_ALPHA,
+    }
+}
+
+fn compare(c: Compare) -> u32 {
+    match c {
+        Compare::Never => GL_NEVER,
+        Compare::Always => GL_ALWAYS,
+        Compare::Less => GL_LESS,
+        Compare::LEqual => GL_LEQUAL,
+        Compare::Equal => GL_EQUAL,
+        Compare::GEqual => GL_GEQUAL,
+        Compare::Greater => GL_GREATER,
+        Compare::NotEqual => GL_NOTEQUAL,
+    }
+}
+
+impl Renderer {
+    /// Textures held on the GPU.
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Whether models can be left to the GPU (`batch_with`): the model
+    /// shaders built. Builds them on the first call.
+    pub fn models_ready(&mut self) -> bool {
+        self.models.ready()
+    }
+
+    /// `meshes`' buffers made now (a scene's models, as it sets up): how
+    /// many were new.
+    pub fn prebuild(&mut self, meshes: &[piney_desktop::soft::batch::MeshDraw]) -> usize {
+        // SAFETY: the renderer's context is current outside `draw`.
+        unsafe { self.models.prebuild(meshes) }
+    }
+
+    /// `textures` uploaded now (a scene's models', as it sets up), kept as
+    /// if drawn [`PREUPLOAD_GRACE`] frames from now: the models may come
+    /// into view long after. How many were new.
+    pub fn preupload(&mut self, textures: &[(u64, bool, piney_desktop::soft::batch::TexSource)]) -> usize {
+        let before = self.textures.len();
+        // SAFETY: the renderer's context is current outside `draw`.
+        unsafe {
+            self.upload_each(textures, self.frame + PREUPLOAD_GRACE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        self.last = None;
+        self.textures.len() - before
+    }
+
+    /// Meshes made again after being deleted, so far.
+    pub fn remade(&self) -> u32 {
+        self.models.remade
+    }
+
+    /// Time spent making model meshes' buffers so far, and how many.
+    pub fn built(&self) -> (f64, u32) {
+        self.models.built
+    }
+
+    /// The skin shader's variants' names ([`models::SKIN_VARIANTS`]); the
+    /// first is the one drawn unless [`Renderer::set_skin_variant`] says.
+    #[allow(dead_code)]
+    pub fn skin_variants(&self) -> Vec<&'static str> {
+        models::SKIN_VARIANTS.iter().map(|v| v.0).collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_skin_variant(&mut self, v: usize) {
+        self.models.skin_variant = v;
+    }
+
+    /// Model meshes held on the GPU, and their bytes.
+    pub fn mesh_count(&self) -> usize {
+        self.models.count()
+    }
+
+    pub fn mesh_bytes(&self) -> usize {
+        self.models.bytes()
+    }
+
+    /// What is drawn in `view` so far, RGBA rows bottom up.
+    #[allow(dead_code)]
+    pub fn read(&self, view: Viewport) -> Vec<u8> {
+        let mut px = vec![0u8; (view.w * view.h * 4) as usize];
+        // SAFETY: `px` holds the rectangle's RGBA bytes.
+        unsafe {
+            glFinish();
+            glReadPixels(view.x, view.y, view.w, view.h, 0x1908, 0x1401, px.as_mut_ptr().cast());
+        }
+        px
+    }
+
+    /// The batch drawn into `view`, after clearing the whole window to
+    /// black and the picture to the frame's colour.
+    pub fn draw(&mut self, b: &Batch, view: Viewport) {
+        self.frame += 1;
+        self.last = None;
+        // SAFETY: plain GL calls on the current context; every pointer is
+        // to memory that outlives the call (the batch's vertices, a
+        // texture's texels).
+        unsafe {
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            glMatrixMode(GL_MODELVIEW);
+            glLoadIdentity();
+            glDisable(GL_SCISSOR_TEST);
+            glDepthMask(1);
+            glColorMask(1, 1, 1, 1);
+            glClearColor(0.0, 0.0, 0.0, 1.0);
+            glClearDepth(0.0);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            let (wx, wy, ww, wh) = match view.wide {
+                Some((w, h)) => (0, 0, w, h),
+                None => (view.x, view.y, view.w, view.h),
+            };
+            glViewport(wx, wy, ww, wh);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(wx, wy, ww, wh);
+            // The GS clears alpha to 0 (`Canvas::new`).
+            let [r, g, bl] = b.clear.map(|c| f32::from(c) / 255.0);
+            glClearColor(r, g, bl, 0.0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            let t0 = std::time::Instant::now();
+            self.upload(b);
+            let t1 = std::time::Instant::now();
+            self.times.upload.0 += (t1 - t0).as_secs_f64();
+            self.times.upload.1 += b.textures.len() as u32;
+            let k = view.wide_scale();
+            self.models.begin(k);
+            if b.verts.is_empty() && b.meshes.is_empty() {
+                return;
+            }
+            let stride = std::mem::size_of::<GlVertex>() as i32;
+            let base = if view.wide.is_some() {
+                self.wide_verts.clear();
+                self.wide_verts.extend_from_slice(&b.verts);
+                for d in b.draws.iter().filter(|d| d.mesh.is_none()) {
+                    let run = &mut self.wide_verts[d.first..d.first + d.count];
+                    for t in run.chunks_exact_mut(3) {
+                        if d.state.tex.is_some() || !spans_frame(t) {
+                            for v in t {
+                                v.pos[0] *= k;
+                            }
+                        }
+                    }
+                }
+                self.wide_verts.as_ptr().cast::<u8>()
+            } else {
+                b.verts.as_ptr().cast::<u8>()
+            };
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+            glEnableClientState(GL_COLOR_ARRAY);
+            glVertexPointer(4, GL_FLOAT, stride, base.cast());
+            glTexCoordPointer(2, GL_FLOAT, stride, base.add(16).cast());
+            glColorPointer(4, GL_UNSIGNED_BYTE, stride, base.add(24).cast());
+            // In a run of model meshes the client arrays are off.
+            let mut in_models = false;
+            let profile = self.profile;
+            let mut clock = std::time::Instant::now();
+            let mut lap = |slot: &mut (f64, u32)| {
+                if !profile {
+                    return;
+                }
+                let now = std::time::Instant::now();
+                slot.0 += (now - clock).as_secs_f64();
+                slot.1 += 1;
+                clock = now;
+            };
+            lap(&mut self.times.setup);
+            for d in &b.draws {
+                self.set(&d.state, b, view);
+                lap(&mut self.times.state);
+                match d.mesh {
+                    Some(i) => {
+                        if !in_models {
+                            glDisableClientState(GL_VERTEX_ARRAY);
+                            glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+                            glDisableClientState(GL_COLOR_ARRAY);
+                            in_models = true;
+                        }
+                        self.models.draw(&b.meshes[i], d.state.tex.is_some(), d.state.alpha_test);
+                        lap(&mut self.times.models);
+                    }
+                    None => {
+                        if in_models {
+                            self.models.end();
+                            glEnableClientState(GL_VERTEX_ARRAY);
+                            glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                            glEnableClientState(GL_COLOR_ARRAY);
+                            in_models = false;
+                        }
+                        glDrawArrays(GL_TRIANGLES, d.first as i32, d.count as i32);
+                        lap(&mut self.times.prims);
+                    }
+                }
+            }
+            if in_models {
+                self.models.end();
+                glEnableClientState(GL_VERTEX_ARRAY);
+                glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                glEnableClientState(GL_COLOR_ARRAY);
+            }
+            glColorMask(1, 1, 1, 1);
+            glDepthMask(1);
+        }
+        self.evict();
+        self.models.evict();
+    }
+
+    /// Every texture the batch names that is not on the GPU yet.
+    unsafe fn upload(&mut self, b: &Batch) {
+        // SAFETY: the caller's context.
+        unsafe { self.upload_each(&b.textures, self.frame) }
+    }
+
+    /// Each of `textures` not on the GPU uploaded, as drawn at `frame`.
+    unsafe fn upload_each(&mut self, textures: &[(u64, bool, piney_desktop::soft::batch::TexSource)], frame: u64) {
+        for (key, opaque, source) in textures {
+            if let Some(t) = self.textures.get_mut(key) {
+                t.2 = t.2.max(frame);
+                continue;
+            }
+            let (w, h, rgba) = source.rgba(*opaque);
+            if self.profile && self.frame > 20 && frame <= self.frame {
+                let pre = "drawn";
+                println!("vita-step: upload {pre} {key:016x} opaque {opaque} region {:?} {w}x{h}", source.region);
+            }
+            let mut id = 0;
+            // SAFETY: as in `draw`.
+            unsafe {
+                glGenTextures(1, &mut id);
+                glBindTexture(GL_TEXTURE_2D, id);
+                glTexImage2D(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA as i32,
+                    w as i32,
+                    h as i32,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr().cast(),
+                );
+            }
+            // Its filter and wrap are set where it is first bound (`set`).
+            let bytes = rgba.len();
+            self.bytes += bytes;
+            self.textures.insert(*key, (id, None, frame, bytes));
+        }
+    }
+
+    /// GL's state for a run, set where it changed.
+    unsafe fn set(&mut self, s: &GlState, b: &Batch, view: Viewport) {
+        let last = self.last;
+        // SAFETY: as in `draw`.
+        unsafe {
+            if last.map(|l| l.tex) != Some(s.tex) {
+                match s.tex {
+                    Some(t) => {
+                        glEnable(GL_TEXTURE_2D);
+                        if let Some(entry) = self.textures.get_mut(&t.key) {
+                            glBindTexture(GL_TEXTURE_2D, entry.0);
+                            if entry.1 != Some((t.linear, t.clamp)) {
+                                let f = if t.linear { GL_LINEAR } else { GL_NEAREST };
+                                let w = if t.clamp { GL_CLAMP_TO_EDGE } else { GL_REPEAT };
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, w);
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, w);
+                                entry.1 = Some((t.linear, t.clamp));
+                            }
+                        }
+                    }
+                    None => glDisable(GL_TEXTURE_2D),
+                }
+            }
+            if last.map(|l| l.blend) != Some(s.blend) {
+                match s.blend {
+                    Some(GlBlend { src, dst, equation, .. }) => {
+                        glEnable(GL_BLEND);
+                        // The GS writes the source's alpha whatever the
+                        // blend (destination alpha is a mask later draws
+                        // read, through `BlendAlpha::Dest`).
+                        glBlendFuncSeparate(factor(src), factor(dst), GL_ONE, GL_ZERO);
+                        glBlendEquation(match equation {
+                            Equation::Add => GL_FUNC_ADD,
+                            Equation::Subtract => GL_FUNC_SUBTRACT,
+                            Equation::ReverseSubtract => GL_FUNC_REVERSE_SUBTRACT,
+                        });
+                    }
+                    None => glDisable(GL_BLEND),
+                }
+            }
+            if last.map(|l| l.alpha_test) != Some(s.alpha_test) {
+                match s.alpha_test {
+                    Some((c, reference)) => {
+                        glEnable(GL_ALPHA_TEST);
+                        glAlphaFunc(compare(c), f32::from(reference) / 255.0);
+                    }
+                    None => glDisable(GL_ALPHA_TEST),
+                }
+            }
+            if last.map(|l| (l.z_test, l.z_write)) != Some((s.z_test, s.z_write)) {
+                // Depth is GS Z / 2^32, larger nearer: the GS's tests as they
+                // are. A write needs the test on in GL.
+                if s.z_test == ZTest::Always && !s.z_write {
+                    glDisable(GL_DEPTH_TEST);
+                } else {
+                    glEnable(GL_DEPTH_TEST);
+                    glDepthFunc(match s.z_test {
+                        ZTest::Never => GL_NEVER,
+                        ZTest::Always => GL_ALWAYS,
+                        ZTest::GEqual => GL_GEQUAL,
+                        ZTest::Greater => GL_GREATER,
+                    });
+                }
+                glDepthMask(u8::from(s.z_write));
+            }
+            if last.map(|l| l.colour_write) != Some(s.colour_write) {
+                let on = u8::from(s.colour_write);
+                glColorMask(on, on, on, on);
+            }
+            if last.map(|l| l.scissor) != Some(s.scissor) {
+                let (fw, fh) = (f32::from(b.width.max(1)), f32::from(b.height.max(1)));
+                let sx = view.w as f32 / fw;
+                let sy = view.h as f32 / fh;
+                let x0 = (f32::from(s.scissor.x0) * sx).floor() as i32;
+                let x1 = ((f32::from(s.scissor.x1) + 1.0) * sx).ceil() as i32;
+                let y0 = (f32::from(s.scissor.y0) * sy).floor() as i32;
+                let y1 = ((f32::from(s.scissor.y1) + 1.0) * sy).ceil() as i32;
+                // Wide, a scissor may reach past the frame to the window's
+                // sides (the HUD's parts moved out there).
+                let (lo, hi) = match view.wide {
+                    Some((w, _)) => (-view.x, w - view.x),
+                    None => (0, view.w),
+                };
+                let (x0, x1) = (x0.clamp(lo, hi), x1.clamp(lo, hi));
+                let (y0, y1) = (y0.clamp(0, view.h), y1.clamp(0, view.h));
+                // Wide, a scissor over the frame's whole width is the
+                // window's.
+                let (x0, x1) = match view.wide {
+                    Some((w, _)) if s.scissor.x0 == 0 && f32::from(s.scissor.x1) + 1.0 >= fw => (-view.x, w - view.x),
+                    _ => (x0, x1),
+                };
+                glScissor(view.x + x0, view.y + view.h - y1, (x1 - x0).max(0), (y1 - y0).max(0));
+            }
+        }
+        self.last = Some(*s);
+    }
+
+    /// Texel bytes held on the GPU.
+    pub fn texture_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Textures not drawn for [`KEEP_FRAMES`] frames deleted, then the
+    /// least recently drawn until the rest fit [`BUDGET`].
+    fn evict(&mut self) {
+        let now = self.frame;
+        let mut old: Vec<(u64, u64)> = self.textures.iter().filter(|(_, t)| t.2 < now).map(|(k, t)| (t.2, *k)).collect();
+        old.sort_unstable();
+        for (drawn, k) in old {
+            if now - drawn <= KEEP_FRAMES && self.bytes <= BUDGET {
+                break;
+            }
+            if let Some((id, _, _, bytes)) = self.textures.remove(&k) {
+                self.bytes -= bytes;
+                // SAFETY: an id this renderer made.
+                unsafe { glDeleteTextures(1, &id) };
+            }
+        }
+    }
+}
