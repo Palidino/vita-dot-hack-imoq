@@ -103,7 +103,12 @@ pub fn quit() -> ! {
 /// Where the game's 4:3 picture goes: the screen's full height, centred.
 pub fn view() -> crate::gl_draw::Viewport {
     let w = (SCREEN_H as f32 * 4.0 / 3.0).round() as i32;
-    crate::gl_draw::Viewport { x: (SCREEN_W - w) / 2, y: 0, w, h: SCREEN_H }
+    crate::gl_draw::Viewport { x: (SCREEN_W - w) / 2, y: 0, w, h: SCREEN_H, wide: None }
+}
+
+/// [`view`] over the whole screen ([`crate::gl_draw::Viewport::wide`]).
+pub fn wide_view() -> crate::gl_draw::Viewport {
+    crate::gl_draw::Viewport { wide: Some((SCREEN_W, SCREEN_H)), ..view() }
 }
 
 /// The frame shown; then `rate` vertical blanks in all

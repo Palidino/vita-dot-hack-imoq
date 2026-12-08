@@ -1095,6 +1095,12 @@ impl Session {
     /// ([`Session::return_frame`]): the session then keeps that frame as the
     /// picture on screen (for a pause, or a change of scene's fade) rather
     /// than a copy made each frame.
+    /// Whether the game is in mode 6 (a Root Town, a field, a dungeon, a
+    /// story map) rather than the title, the desktop or the top page.
+    pub fn in_area(&self) -> bool {
+        matches!(self.stage, Stage::Area(_))
+    }
+
     pub fn set_returns_frames(&mut self, on: bool) {
         self.returns_frames = on;
     }

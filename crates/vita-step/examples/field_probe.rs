@@ -75,7 +75,9 @@ fn main() {
         assert!(OSMesaMakeCurrent(ctx, screen.as_mut_ptr().cast(), 0x1401, W as i32, H as i32) != 0);
     }
     let width = (H as f32 * 4.0 / 3.0).round() as i32;
-    let view = gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32 };
+    // WIDE=1: vita-step's widescreen view of The World.
+    let wide = std::env::var_os("WIDE").is_some().then_some((W as i32, H as i32));
+    let view = gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32, wide };
 
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");

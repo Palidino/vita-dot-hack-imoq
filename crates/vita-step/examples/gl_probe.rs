@@ -51,7 +51,7 @@ fn main() {
         assert!(OSMesaMakeCurrent(ctx, screen.as_mut_ptr().cast(), 0x1401, W as i32, H as i32) != 0);
     }
     let width = (H as f32 * 4.0 / 3.0).round() as i32;
-    let view = gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32 };
+    let view = gl_draw::Viewport { x: (W as i32 - width) / 2, y: 0, w: width, h: H as i32, wide: None };
 
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");
@@ -172,7 +172,7 @@ fn diff_prefixes(
     out: &std::path::Path,
 ) {
     let (fw, fh) = (usize::from(frame.width), usize::from(frame.height));
-    let view = gl_draw::Viewport { x: 0, y: (H - fh) as i32, w: fw as i32, h: fh as i32 };
+    let view = gl_draw::Viewport { x: 0, y: (H - fh) as i32, w: fw as i32, h: fh as i32, wide: None };
     let mut last = 0.0;
     for k in 1..=frame.cmds.len() {
         let mut f = frame.clone();

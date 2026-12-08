@@ -75,6 +75,7 @@ uniform vec4 u_cols[3];
 uniform vec3 u_ambient;
 uniform vec4 u_uv;
 uniform vec4 u_screen;
+uniform float u_wide;
 varying vec4 v_colour;
 varying vec2 v_uv;
 void finish(vec4 q, vec3 n) {
@@ -84,7 +85,7 @@ void finish(vec4 q, vec3 n) {
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
     float d = min(log2(gz + 1.0) / 32.0, 1.0);
-    gl_Position = vec4(x, y, (2.0 * d - 1.0) * w, w);
+    gl_Position = vec4(x * u_wide, y, (2.0 * d - 1.0) * w, w);
     vec4 c;
     if (u_light.x > 0.5) {
         vec3 col = u_ambient;
@@ -234,6 +235,7 @@ struct Program {
     ambient: i32,
     uv: i32,
     screen: i32,
+    wide: i32,
     tex: i32,
     frag: i32,
     /// What its uniforms were last set to (NaN before the first): GL
@@ -251,6 +253,7 @@ struct Uniforms {
     ambient: [f32; 3],
     uv: [f32; 4],
     screen: [f32; 4],
+    wide: [f32; 1],
     frag: [f32; 4],
     tex: bool,
 }
@@ -264,6 +267,7 @@ impl Default for Uniforms {
             ambient: [f32::NAN; 3],
             uv: [f32::NAN; 4],
             screen: [f32::NAN; 4],
+            wide: [f32::NAN; 1],
             frag: [f32::NAN; 4],
             tex: false,
         }
@@ -317,6 +321,8 @@ pub struct Models {
     /// drawn).
     made_keys: std::collections::HashSet<u64>,
     pub remade: u32,
+    /// The clip-space x scale of this frame (`Viewport::wide_scale`).
+    wide: f32,
 }
 
 /// A shader's or program's log.
@@ -415,6 +421,7 @@ fn program(vertex: &str, attributes: &[(u32, &std::ffi::CStr)]) -> Result<Progra
             ambient: u(c"u_ambient"),
             uv: u(c"u_uv"),
             screen: u(c"u_screen"),
+            wide: u(c"u_wide"),
             tex: u(c"u_tex"),
             frag: u(c"u_frag"),
         })
@@ -459,8 +466,9 @@ impl Models {
     }
 
     /// A new frame: meshes drawn in it are kept.
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, wide: f32) {
         self.frame += 1;
+        self.wide = wide;
     }
 
     /// `m` drawn with the GL state already set; `textured` whether a texture
@@ -576,6 +584,9 @@ impl Models {
                 let fixed = m.fixed.map_or(-1.0, f32::from);
                 if changed(&mut u.screen, [m.width / 2.0, m.height / 2.0, func, fixed]) {
                     glUniform4fv(p.screen, 1, u.screen.as_ptr());
+                }
+                if changed(&mut u.wide, [self.wide]) {
+                    glUniform1f(p.wide, self.wide);
                 }
                 if !u.tex {
                     glUniform1i(p.tex, 0);

@@ -128,6 +128,29 @@ pub struct Viewport {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// Widescreen: the whole window (its width and height), which the
+    /// picture fills at the scale it has in `x`..`w` - 3D past the frame's
+    /// sides shows at the window's sides, 2D stays the frame's shape in
+    /// the middle but for a piece spanning the whole frame (a fade, a
+    /// flash), which spans the window.
+    pub wide: Option<(i32, i32)>,
+}
+
+impl Viewport {
+    /// The clip-space x scale that keeps the frame's own scale over the
+    /// whole window (1 when not wide).
+    pub fn wide_scale(&self) -> f32 {
+        self.wide.map_or(1.0, |(w, _)| self.w as f32 / w as f32)
+    }
+}
+
+/// Whether clip-space triangle `t` is 2D and spans the frame's whole
+/// width: drawn across the whole window when wide if untextured (a fade, a
+/// flash, a cutscene's bars; a movie or a picture keeps its shape).
+fn spans_frame(t: &[GlVertex]) -> bool {
+    t.iter().all(|v| v.pos[3] == 1.0)
+        && t.iter().any(|v| v.pos[0] <= -0.99)
+        && t.iter().any(|v| v.pos[0] >= 0.99)
 }
 
 /// The textures on the GPU, and the frame count that ages them.
@@ -149,6 +172,8 @@ pub struct Renderer {
     /// Whether [`Renderer::times`] is kept (its clock costs ~1 us a read on
     /// the Vita, twice a draw).
     pub profile: bool,
+    /// The batch's vertices with x scaled for a wide view.
+    wide_verts: Vec<GlVertex>,
 }
 
 /// [`Renderer::times`].
@@ -282,9 +307,13 @@ impl Renderer {
             glClearColor(0.0, 0.0, 0.0, 1.0);
             glClearDepth(0.0);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            glViewport(view.x, view.y, view.w, view.h);
+            let (wx, wy, ww, wh) = match view.wide {
+                Some((w, h)) => (0, 0, w, h),
+                None => (view.x, view.y, view.w, view.h),
+            };
+            glViewport(wx, wy, ww, wh);
             glEnable(GL_SCISSOR_TEST);
-            glScissor(view.x, view.y, view.w, view.h);
+            glScissor(wx, wy, ww, wh);
             // The GS clears alpha to 0 (`Canvas::new`).
             let [r, g, bl] = b.clear.map(|c| f32::from(c) / 255.0);
             glClearColor(r, g, bl, 0.0);
@@ -295,12 +324,29 @@ impl Renderer {
             let t1 = std::time::Instant::now();
             self.times.upload.0 += (t1 - t0).as_secs_f64();
             self.times.upload.1 += b.textures.len() as u32;
-            self.models.begin();
+            let k = view.wide_scale();
+            self.models.begin(k);
             if b.verts.is_empty() && b.meshes.is_empty() {
                 return;
             }
             let stride = std::mem::size_of::<GlVertex>() as i32;
-            let base = b.verts.as_ptr().cast::<u8>();
+            let base = if view.wide.is_some() {
+                self.wide_verts.clear();
+                self.wide_verts.extend_from_slice(&b.verts);
+                for d in b.draws.iter().filter(|d| d.mesh.is_none()) {
+                    let run = &mut self.wide_verts[d.first..d.first + d.count];
+                    for t in run.chunks_exact_mut(3) {
+                        if d.state.tex.is_some() || !spans_frame(t) {
+                            for v in t {
+                                v.pos[0] *= k;
+                            }
+                        }
+                    }
+                }
+                self.wide_verts.as_ptr().cast::<u8>()
+            } else {
+                b.verts.as_ptr().cast::<u8>()
+            };
             glEnableClientState(GL_VERTEX_ARRAY);
             glEnableClientState(GL_TEXTURE_COORD_ARRAY);
             glEnableClientState(GL_COLOR_ARRAY);
@@ -484,6 +530,12 @@ impl Renderer {
                 let y1 = ((f32::from(s.scissor.y1) + 1.0) * sy).ceil() as i32;
                 let (x0, x1) = (x0.clamp(0, view.w), x1.clamp(0, view.w));
                 let (y0, y1) = (y0.clamp(0, view.h), y1.clamp(0, view.h));
+                // Wide, a scissor over the frame's whole width is the
+                // window's.
+                let (x0, x1) = match view.wide {
+                    Some((w, _)) if s.scissor.x0 == 0 && f32::from(s.scissor.x1) + 1.0 >= fw => (-view.x, w - view.x),
+                    _ => (x0, x1),
+                };
                 glScissor(view.x + x0, view.y + view.h - y1, (x1 - x0).max(0), (y1 - y0).max(0));
             }
         }

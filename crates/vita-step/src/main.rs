@@ -61,6 +61,10 @@ const OPENING: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/opening" }
 /// Before [`OPENING`].
 const TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/town" } else { "/tmp/dothack-town" };
 
+/// With this file there, The World is drawn 4:3 like the rest; without,
+/// it fills the screen's width ([`present::wide_view`]).
+const NARROW: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/narrow" } else { "/tmp/dothack-narrow" };
+
 /// The folder standing for memory card slot 1.
 const CARD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/card" } else { "/tmp/dothack-card" };
 
@@ -289,6 +293,8 @@ fn main() {
     let gpu_models = gpu.models_ready();
     println!("vita-step: models on the GPU: {gpu_models}");
     let view = present::view();
+    let wide = !Path::new(NARROW).exists();
+    println!("vita-step: widescreen in The World: {wide}");
     // Files whose meshes and textures were made ahead.
     let mut warmed = std::collections::HashSet::new();
     let mut ahead = Ahead::default();
@@ -362,7 +368,7 @@ fn main() {
         let t2 = std::time::Instant::now();
         let tris = batch.verts.len() / 3;
         let (g0, built0) = (gpu.times, gpu.built());
-        gpu.draw(&batch, view);
+        gpu.draw(&batch, if wide && session.in_area() { present::wide_view() } else { view });
         if t2.elapsed().as_secs_f64() > 0.010 && frame_no > SETTLE_FRAMES && slow_gl < 12 {
             slow_gl += 1;
             let (g, built) = (gpu.times, gpu.built());
