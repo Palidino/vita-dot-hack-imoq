@@ -14,5 +14,5 @@ piney-input.workspace = true
 piney-toppage = { path = "../piney-toppage" }
 
 [package.metadata.vita]
-title_id = "DHACK0002"
+title_id = "DHACK0003"
 title_name = "Infection"
