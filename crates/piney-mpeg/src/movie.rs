@@ -116,7 +116,7 @@ impl Movie {
         use std::sync::{Arc, Mutex};
         let entry = iso.find(path)?;
         let size = u64::from(entry.size);
-        let demux = pss::StreamDemux::new(size, Box::new(move |at, n| iso.read_at(&entry, at, n)));
+        let demux = pss::StreamDemux::new(size, reader(iso, entry)?);
         let feed = Arc::new(Mutex::new(Feed { demux, sound: SoundFeed::default() }));
         let f = feed.clone();
         let mut decoder = Decoder::streaming(Box::new(move || lock(&f).next_video()));
@@ -238,14 +238,66 @@ impl Movie {
     }
 
     /// A streamed movie's sound read since the last call (interleaved, as
-    /// [`MovieAudio::samples`]); empty when there is none.
+    /// [`MovieAudio::samples`]); empty when there is none, or while the
+    /// decoder is reading the disc: the caller does not wait for the read
+    /// (on the Vita a 256 KB read of the card held the game's frame up to
+    /// 100 ms), the sound being read seconds ahead of its playing.
     pub fn more_audio(&mut self) -> Result<Vec<i16>> {
-        match &self.feed {
-            Some(f) => Ok(lock(f).sound.take()?.map(|a| a.samples).unwrap_or_default()),
-            None => Ok(Vec::new()),
-        }
+        let Some(f) = &self.feed else { return Ok(Vec::new()) };
+        let mut feed = match f.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(Vec::new()),
+        };
+        Ok(feed.sound.take()?.map(|a| a.samples).unwrap_or_default())
     }
 }
+
+/// The file's bytes read in order by a thread of their own, up to
+/// [`READ_AHEAD_BYTES`] ahead of their use: the decoder, with little time
+/// to spare a picture, never waits for the card (a 256 KB read took it
+/// tens of ms on the Vita, and made frames late).
+#[allow(clippy::type_complexity)]
+fn reader(mut iso: Iso, entry: piney_data::iso::Entry) -> Result<Box<dyn FnMut(u64, usize) -> Result<Vec<u8>> + Send>> {
+    const PIECE: usize = 128 << 10;
+    let size = u64::from(entry.size);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Vec<u8>>>(READ_AHEAD_BYTES / PIECE);
+    std::thread::Builder::new()
+        .name("movie-read".into())
+        .stack_size(64 << 10)
+        .spawn(move || {
+            let mut at = 0u64;
+            while at < size {
+                let piece = iso.read_at(&entry, at, PIECE);
+                let stop = !matches!(&piece, Ok(b) if !b.is_empty());
+                at += piece.as_ref().map_or(0, |b| b.len() as u64);
+                if tx.send(piece).is_err() || stop {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| Error::Format(format!("movie read thread: {e}")))?;
+    // Pieces handed over as asked for, whatever their size.
+    let mut held: Vec<u8> = Vec::new();
+    let mut pos = 0u64;
+    Ok(Box::new(move |at, n| {
+        if at != pos {
+            return Err(Error::Format(format!("movie read at {at}, not {pos}")));
+        }
+        while held.len() < n {
+            match rx.recv() {
+                Ok(piece) => held.extend_from_slice(&piece?),
+                Err(_) => break,
+            }
+        }
+        let out: Vec<u8> = held.drain(..n.min(held.len())).collect();
+        pos += out.len() as u64;
+        Ok(out)
+    }))
+}
+
+/// How far [`Movie::stream`]'s reading runs ahead of the decoder.
+pub const READ_AHEAD_BYTES: usize = 4 << 20;
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)

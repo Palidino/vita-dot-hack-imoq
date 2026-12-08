@@ -273,9 +273,9 @@ impl Decoder {
         Decoder::with(Vec::new(), Some(feed))
     }
 
-    /// Stream bytes a streaming decoder keeps past the next unit; every
-    /// picture of the disc's movies is far smaller.
-    pub const AHEAD_BYTES: usize = 2 << 20;
+    /// Stream bytes a streaming decoder keeps past the next unit, and
+    /// more if the next picture is not whole by then.
+    pub const AHEAD_BYTES: usize = 256 << 10;
 
     fn with(data: Vec<u8>, feed: Option<Feed>) -> Decoder {
         Decoder {
@@ -333,7 +333,7 @@ impl Decoder {
             self.scan -= cut;
         }
         let from = self.starts.get(self.next).map_or(self.data.len(), |&at| at);
-        while self.data.len() - from.min(self.data.len()) < Self::AHEAD_BYTES {
+        while self.feed.is_some() && (self.data.len() - from.min(self.data.len()) < Self::AHEAD_BYTES || !self.whole_ahead()) {
             let Some(feed) = self.feed.as_mut() else { break };
             match feed()? {
                 Some(more) => self.data.extend_from_slice(&more),
@@ -342,6 +342,15 @@ impl Decoder {
             self.scan_starts();
         }
         Ok(())
+    }
+
+    /// Whether the unit at `starts[next]`, and a picture's slices after
+    /// it, end before the last start code found: a unit that is not a
+    /// slice follows them.
+    fn whole_ahead(&self) -> bool {
+        let rest = self.starts.get(self.next + 1..).unwrap_or(&[]);
+        // The last start's unit may go on past what has been read.
+        rest.split_last().is_some_and(|(_, done)| done.iter().any(|&at| !(0x01..=0xaf).contains(&self.data[at])))
     }
 
     /// The sequence header, once one has been read.
