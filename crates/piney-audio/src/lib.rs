@@ -13,6 +13,10 @@
 pub mod driver;
 pub mod hsyn;
 pub mod midi;
+#[cfg(feature = "output")]
+pub mod output;
+#[cfg(not(feature = "output"))]
+#[path = "no_output.rs"]
 pub mod output;
 pub mod reverb;
 pub mod scene;

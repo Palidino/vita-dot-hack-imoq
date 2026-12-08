@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut iso_path = "work/infection/infection.iso".to_string();
     let mut frames = 300usize;
     let mut out = "toppage.png".to_string();
+    let mut mesh: Option<String> = None;
     let mut presses: Vec<(usize, Buttons)> = Vec::new();
     let mut holds: Vec<(usize, usize, Buttons)> = Vec::new();
     let mut states: Vec<(i32, i32, i8)> = Vec::new();
@@ -59,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--iso" => iso_path = args.next().ok_or("--iso PATH")?,
             "--frames" => frames = args.next().ok_or("--frames N")?.parse()?,
             "--out" => out = args.next().ok_or("--out FILE")?,
+            "--mesh" => mesh = Some(args.next().ok_or("--mesh FILE")?),
             "--parody" => parody = true,
             "--info" => info = true,
             "--dump" => dump = true,
@@ -177,6 +179,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     let mut assets = soft::Assets::new(archive);
+    if let Some(path) = &mesh {
+        std::fs::write(path, soft::export_mesh(&frame, &mut assets))?;
+        println!("mesh {path}");
+    }
     let mut canvas = Canvas::new(frame.width as usize, frame.height as usize, frame.clear);
     canvas.draw(&frame, &mut assets);
     std::fs::write(&out, soft::png(frame.width as u32, frame.height as u32, &canvas.rgba()))?;

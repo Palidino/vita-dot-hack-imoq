@@ -56,6 +56,10 @@ const EIGEN_MIN: u32 = 0x2d2f_ebff;
 pub(crate) struct Keyed<const N: usize> {
     base: [u32; N],
     segs: Vec<(u32, [u32; N])>,
+    /// The value on reaching each segment: `base` plus every earlier
+    /// segment's delta, added in order as [`Keyed::at`] would, worked out
+    /// once (the same EE adds, so the same bits).
+    starts: Vec<[u32; N]>,
 }
 
 impl<const N: usize> Keyed<N> {
@@ -75,19 +79,25 @@ impl<const N: usize> Keyed<N> {
             segs.push((dur, delta));
         }
         segs.push(((frames << 8).wrapping_sub(t), [0; N]));
-        Keyed { base: v0, segs }
+        let starts = segs
+            .iter()
+            .scan(v0, |acc, (_, delta)| {
+                let start = *acc;
+                *acc = std::array::from_fn(|k| ee::add(acc[k], delta[k]));
+                Some(start)
+            })
+            .collect();
+        Keyed { base: v0, segs, starts }
     }
 
     fn at(&self, time: Ticks) -> [u32; N] {
-        let mut acc = self.base;
         let mut t = time;
         let mut i = 0;
         while i + 1 < self.segs.len() && self.segs[i].0 < t {
-            let (dur, delta) = self.segs[i];
-            acc = std::array::from_fn(|k| ee::add(acc[k], delta[k]));
-            t = t.wrapping_sub(dur);
+            t = t.wrapping_sub(self.segs[i].0);
             i += 1;
         }
+        let acc = self.starts.get(i).copied().unwrap_or(self.base);
         let (dur, delta) = self.segs[i];
         // 0/0 only at time 0 before a zero-length first segment, which the
         // game never evaluates.
@@ -217,6 +227,25 @@ fn a2m(aa: V4) -> M4 {
     out
 }
 
+/// [`a2m`] in the host's floats (drawn poses only).
+fn a2m_native(aa: [f32; 4]) -> Mat3 {
+    let (sn, c) = aa[3].sin_cos();
+    let s = aa.map(|x| x * sn);
+    let t = 1.0 - c;
+    let mut out = [[0.0f32; 3]; 3];
+    for (r, row) in out.iter_mut().enumerate() {
+        for k in 0..3 {
+            let turn = match (r + 3 - k) % 3 {
+                0 => c,
+                1 => -s[3 - r - k],
+                _ => s[3 - r - k],
+            };
+            row[k] = turn + aa[k] * aa[r] * t;
+        }
+    }
+    Mat3::from_cols_array_2d(&out)
+}
+
 /// One segment of a keyed rotation (`ccAnmCtrlRot_SetCtrl`'s 32-byte
 /// record): its duration, its turn as [`m2a`] stored it, and the running
 /// matrix `ccAnmCtrlRot_Set` holds on reaching it.
@@ -284,6 +313,20 @@ impl RotKeyed {
         let frac = if seg.dur != 0 { ee::div(ee::from_u32(t), ee::from_u32(seg.dur)) } else { 0 };
         let [x, y, z, angle] = seg.turn;
         mul_matrix(&a2m([x, y, z, ee::mul(angle, frac)]), &seg.start)
+    }
+
+    /// [`RotKeyed::at`] in the host's floats (drawn poses only).
+    fn at_native(&self, time: Ticks) -> Mat3 {
+        let mut t = time;
+        let mut i = 0;
+        while i + 1 < self.segs.len() && self.segs[i].dur < t {
+            t = t.wrapping_sub(self.segs[i].dur);
+            i += 1;
+        }
+        let Some(seg) = self.segs.get(i) else { return bits_mat3(&self.base) };
+        let frac = if seg.dur != 0 { t as f32 / seg.dur as f32 } else { 0.0 };
+        let [x, y, z, angle] = seg.turn.map(f32::from_bits);
+        a2m_native([x, y, z, angle * frac]) * bits_mat3(&seg.start)
     }
 }
 
@@ -370,6 +413,27 @@ impl Track {
         };
         let v = |b: [u32; 3]| Vec3::new(f32::from_bits(b[0]), f32::from_bits(b[1]), f32::from_bits(b[2]));
         Pose { pos: v(pos), rot, scale: v(scale), alpha: f32::from_bits(self.alpha.at(time, [ONE])[0]) }
+    }
+
+    /// [`Track::at`]'s [`Pose::local`] with the rotation and the products in
+    /// the host's floats: for poses that are only drawn.
+    pub fn local_native(&self, time: Ticks) -> Local {
+        let v = |b: [u32; 3]| Vec3::new(f32::from_bits(b[0]), f32::from_bits(b[1]), f32::from_bits(b[2]));
+        let pos = v(self.pos.at(time, [0; 3]));
+        let scale = v(self.scale.at(time, [ONE; 3]));
+        let rot = match &self.rot {
+            RotCtrl::None => Mat3::IDENTITY,
+            RotCtrl::Const(m) => *m,
+            RotCtrl::Keyed(k) => k.at_native(time),
+        };
+        let m = glam::Mat4::from_cols(
+            (rot.x_axis * scale.x).extend(0.0),
+            (rot.y_axis * scale.y).extend(0.0),
+            (rot.z_axis * scale.z).extend(0.0),
+            pos.extend(1.0),
+        );
+        let alpha = f32::from_bits(self.alpha.at(time, [ONE])[0]);
+        Local { matrix: vu0::of_mat4(m), alpha }
     }
 
     /// Whether anything in the record changes over time.
@@ -564,6 +628,16 @@ pub struct Animation {
     /// 0x0502, ambient and lights 0x0601, 0x0603, 0x0605, 0x0607, 0x0609
     /// (the streams' scenes evaluate these themselves).
     pub other: Vec<(u16, u32)>,
+    /// Worked out on first use, from the records and the file's scene only.
+    pub cache: AnimCache,
+}
+
+/// What [`Animation`]'s posing looks up for each entry, the same every
+/// frame: kept rather than searched for again.
+#[derive(Clone, Debug, Default)]
+pub struct AnimCache {
+    entry_tracks: std::cell::OnceCell<Vec<Option<usize>>>,
+    entry_parents: std::cell::OnceCell<Vec<Option<usize>>>,
 }
 
 pub(crate) fn read_ctrl<const N: usize>(d: &[u8], q: &mut usize, kind: u32, frames: u32) -> Result<Ctrl<N>> {
@@ -651,6 +725,7 @@ impl Animation {
             objs: Vec::new(),
             objects: Vec::new(),
             other: Vec::new(),
+            cache: AnimCache::default(),
         };
         let mut p = anime.offset + 20;
         let end = p + 4 * words;
@@ -801,17 +876,84 @@ impl Animation {
     /// pose, else its last F_Obj record reached (as
     /// [`Animation::obj_records_at`]), else None (not posed yet).
     pub fn entry_locals_at(&self, time: Ticks) -> Vec<Option<Local>> {
+        self.entry_locals_from(&self.track_locals_at(time), time)
+    }
+
+    /// Every track's pose as it leaves its object ([`Pose::local`]), in
+    /// track order: what [`Animation::entry_locals_from`] and
+    /// [`Animation::local_bits_from`] read, worked out once for both.
+    pub fn track_locals_at(&self, time: Ticks) -> Vec<Local> {
+        self.poses_at(time).iter().map(Pose::local).collect()
+    }
+
+    /// [`Animation::track_locals_at`] in the host's floats
+    /// ([`Track::local_native`]): for poses that are only drawn.
+    pub fn track_locals_native(&self, time: Ticks) -> Vec<Local> {
+        let t = self.clamp(time);
+        self.tracks.iter().map(|tr| tr.local_native(t)).collect()
+    }
+
+    /// [`Animation::entry_locals_at`] of `tracks`
+    /// ([`Animation::track_locals_at`] at the same `time`).
+    pub fn entry_locals_from(&self, tracks: &[Local], time: Ticks) -> Vec<Option<Local>> {
         let t = self.clamp(time);
         let frame = t >> 8;
         self.objects
             .iter()
-            .map(|&(o, _)| match self.tracks.iter().find(|tr| tr.object == o) {
-                Some(tr) => Some(tr.at(t).local()),
+            .zip(self.entry_tracks())
+            .map(|(&(o, _), &track)| match track {
+                Some(k) => tracks.get(k).copied(),
                 None => {
                     self.objs.iter().rfind(|r| r.object == o && (1..=frame).contains(&r.frame)).map(ObjRecord::local)
                 }
             })
             .collect()
+    }
+
+    /// Each entry's track (the first naming its object), if one does.
+    pub fn entry_tracks(&self) -> &[Option<usize>] {
+        self.cache.entry_tracks.get_or_init(|| {
+            self.objects.iter().map(|&(o, _)| self.tracks.iter().position(|tr| tr.object == o)).collect()
+        })
+    }
+
+    /// Each entry's parent entry under `scene` (this animation's file's):
+    /// its object's ExtObj parent, else its Obj parent, when an entry names
+    /// that (the last such, as a map by object keeps it; not itself).
+    pub fn entry_parents(&self, scene: &Scene) -> &[Option<usize>] {
+        self.cache.entry_parents.get_or_init(|| {
+            let index: HashMap<u32, usize> = self.objects.iter().enumerate().map(|(k, &(o, _))| (o, k)).collect();
+            self.objects
+                .iter()
+                .map(|&(o, _)| {
+                    let p = scene.ext_parent.get(&o).or_else(|| scene.parent.get(&o)).copied().unwrap_or(0);
+                    index.get(&p).copied().filter(|_| p != 0 && p != o)
+                })
+                .collect()
+        })
+    }
+
+    /// Element `k` of [`Animation::entry_locals_at`], working out only the
+    /// track it needs (the same bits).
+    pub fn entry_local_at(&self, k: usize, time: Ticks) -> Option<Local> {
+        let t = self.clamp(time);
+        let frame = t >> 8;
+        let o = self.objects.get(k)?.0;
+        match self.tracks.iter().find(|tr| tr.object == o) {
+            Some(tr) => Some(tr.at(t).local()),
+            None => self.objs.iter().rfind(|r| r.object == o && (1..=frame).contains(&r.frame)).map(ObjRecord::local),
+        }
+    }
+
+    /// Target `o`'s matrix in [`Animation::local_bits_at`], working out only
+    /// the track it needs (the same bits).
+    pub fn target_local_at(&self, o: u32, time: Ticks) -> Option<M4> {
+        let t = self.clamp(time);
+        if let Some(tr) = self.tracks.iter().find(|tr| tr.target == o) {
+            return Some(tr.at(t).local().matrix);
+        }
+        let frame = t >> 8;
+        self.objs.iter().rfind(|r| r.target == o && (1..=frame).contains(&r.frame)).map(|r| r.set.local())
     }
 
     /// Local matrices by target object, the first track for a target winning
@@ -823,9 +965,15 @@ impl Animation {
 
     /// [`Animation::locals_at`] as float bits.
     pub fn local_bits_at(&self, time: Ticks) -> HashMap<u32, M4> {
+        self.local_bits_from(&self.track_locals_at(time), time)
+    }
+
+    /// [`Animation::local_bits_at`] of `tracks`
+    /// ([`Animation::track_locals_at`] at the same `time`).
+    pub fn local_bits_from(&self, tracks: &[Local], time: Ticks) -> HashMap<u32, M4> {
         let mut out = HashMap::new();
-        for (tr, pose) in self.tracks.iter().zip(self.poses_at(time)) {
-            out.entry(tr.target).or_insert_with(|| pose.bits());
+        for (tr, local) in self.tracks.iter().zip(tracks) {
+            out.entry(tr.target).or_insert(local.matrix);
         }
         for r in self.obj_records_at(time) {
             out.entry(r.target).or_insert_with(|| r.set.local());
@@ -1013,6 +1161,7 @@ mod tests {
             objs: vec![],
             objects: vec![],
             other: vec![],
+            cache: AnimCache::default(),
         };
         let f = a.forward(256, 256);
         assert_eq!(f, Forward { time: 0, pose_at: Some(512), ended: false });
@@ -1038,6 +1187,7 @@ mod tests {
             objs: vec![],
             objects: vec![],
             other: vec![],
+            cache: AnimCache::default(),
         };
         // one frame at a time: frame 0's is never handed on
         assert_eq!(a.forward_notes(0, 256).1, vec![(2, 0)]);

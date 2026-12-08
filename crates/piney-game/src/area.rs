@@ -1745,6 +1745,7 @@ impl Mode for AreaMode {
     }
 
     fn step(&mut self, pad: &Pad) -> Frame {
+        let _prof = piney_data::prof::scope(piney_data::prof::AREA_STEP);
         self.frames += 1;
         self.st.pad = *pad;
         self.st.frame = self.frames;

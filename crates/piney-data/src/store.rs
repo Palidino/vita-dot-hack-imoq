@@ -182,6 +182,44 @@ pub fn work_image(v: Volume) -> PathBuf {
 
 /// A group's file for a volume.
 fn bytes(v: Volume, name: &str) -> Vec<u8> {
+    #[cfg(target_os = "vita")]
+    {
+        if v != Volume::Inf {
+            panic!("{v} tables are not in this Vita build");
+        }
+        return match name {
+            "area" => include_bytes!("../../../work/data/infection/TABLES/area.bin").to_vec(),
+            "battle" => include_bytes!("../../../work/data/infection/TABLES/battle.bin").to_vec(),
+            "book" => include_bytes!("../../../work/data/infection/TABLES/book.bin").to_vec(),
+            "combat" => include_bytes!("../../../work/data/infection/TABLES/combat.bin").to_vec(),
+            "desktop" => include_bytes!("../../../work/data/infection/TABLES/desktop.bin").to_vec(),
+            "dtmenu" => include_bytes!("../../../work/data/infection/TABLES/dtmenu.bin").to_vec(),
+            "dungeon" => include_bytes!("../../../work/data/infection/TABLES/dungeon.bin").to_vec(),
+            "effect" => include_bytes!("../../../work/data/infection/TABLES/effect.bin").to_vec(),
+            "field" => include_bytes!("../../../work/data/infection/TABLES/field.bin").to_vec(),
+            "fieldui" => include_bytes!("../../../work/data/infection/TABLES/fieldui.bin").to_vec(),
+            "fonts" => include_bytes!("../../../work/data/infection/TABLES/fonts.bin").to_vec(),
+            "game" => include_bytes!("../../../work/data/infection/TABLES/game.bin").to_vec(),
+            "kanji" => include_bytes!("../../../work/data/infection/TABLES/kanji.bin").to_vec(),
+            "loaddisp" => include_bytes!("../../../work/data/infection/TABLES/loaddisp.bin").to_vec(),
+            "mail" => include_bytes!("../../../work/data/infection/TABLES/mail.bin").to_vec(),
+            "nameentry" => include_bytes!("../../../work/data/infection/TABLES/nameentry.bin").to_vec(),
+            "newgame" => include_bytes!("../../../work/data/infection/TABLES/newgame.bin").to_vec(),
+            "party_chat" => include_bytes!("../../../work/data/infection/TABLES/party_chat.bin").to_vec(),
+            "race" => include_bytes!("../../../work/data/infection/TABLES/race.bin").to_vec(),
+            "setbl" => include_bytes!("../../../work/data/infection/TABLES/setbl.bin").to_vec(),
+            "sound" => include_bytes!("../../../work/data/infection/TABLES/sound.bin").to_vec(),
+            "staffroll" => include_bytes!("../../../work/data/infection/TABLES/staffroll.bin").to_vec(),
+            "statics" => include_bytes!("../../../work/data/infection/TABLES/statics.bin").to_vec(),
+            "stream" => include_bytes!("../../../work/data/infection/TABLES/stream.bin").to_vec(),
+            "talk" => include_bytes!("../../../work/data/infection/TABLES/talk.bin").to_vec(),
+            "title" => include_bytes!("../../../work/data/infection/TABLES/title.bin").to_vec(),
+            "toppage" => include_bytes!("../../../work/data/infection/TABLES/toppage.bin").to_vec(),
+            "voice" => include_bytes!("../../../work/data/infection/TABLES/voice.bin").to_vec(),
+            "world" => include_bytes!("../../../work/data/infection/TABLES/world.bin").to_vec(),
+            other => panic!("no Vita table {other}"),
+        };
+    }
     let path = format!("{TABLES_DIR}/{name}.bin");
     let disc = DISCS.lock().unwrap()[v as usize].clone();
     if let Some(d) = disc {

@@ -4,11 +4,17 @@
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use piney_data::model::{self, Kind, Model};
-use piney_draw::{AlphaFail, AlphaTest, Blend, BlendAlpha, BlendColour, Prim, PrimKind, Rgba, TexFunc, TexRef, ZTest};
+use piney_draw::{AlphaFail, AlphaTest, Prim, PrimKind, Rgba, TexFunc, TexRef};
+// The wgpu pipeline state ([`blend_state`], [`depth_compare`]): the rest of
+// this module is plain geometry, built without wgpu too (the Vita's batch
+// takes its models from [`mmat`]).
+#[cfg(feature = "gpu")]
+use piney_draw::{Blend, BlendAlpha, BlendColour, ZTest};
 
 /// One vertex as the shader takes it.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "gpu", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct GVertex {
     /// Clip space. Models keep their w, so texturing is perspective-correct
     /// as the GS's STQ is; 2D has w = 1.
@@ -213,7 +219,7 @@ pub const FAR_W: f32 = 1_048_576.0;
 
 /// One vertex of a triangle being clipped: its homogeneous frame-buffer
 /// position, texture coordinates and colour, all linear in clip space.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct ClipVertex {
     q: Vec4,
     uv: [f32; 2],
@@ -233,20 +239,38 @@ impl ClipVertex {
 
 /// A triangle cut to the side of the near plane in front of the camera
 /// (Sutherland-Hodgman in homogeneous space, as `mc_ScissorTriPoly` cuts
-/// against each plane): the polygon left, 0, 3 or 4 vertices.
-fn clip_near(tri: [ClipVertex; 3]) -> Vec<ClipVertex> {
-    let mut out = Vec::with_capacity(4);
+/// against each plane): the polygon left, 0, 3 or 4 vertices, kept in
+/// place (every triangle not wholly inside comes here, thousands a frame).
+fn clip_near(tri: [ClipVertex; 3]) -> Poly {
+    let mut out = Poly { v: [ClipVertex::default(); 4], len: 0 };
+    let mut push = |v| {
+        out.v[out.len] = v;
+        out.len += 1;
+    };
     for k in 0..3 {
         let (a, b) = (tri[k], tri[(k + 1) % 3]);
         let (ina, inb) = (a.q.w >= NEAR_W, b.q.w >= NEAR_W);
         if ina {
-            out.push(a);
+            push(a);
         }
         if ina != inb {
-            out.push(a.lerp(b, (NEAR_W - a.q.w) / (b.q.w - a.q.w)));
+            push(a.lerp(b, (NEAR_W - a.q.w) / (b.q.w - a.q.w)));
         }
     }
     out
+}
+
+/// [`clip_near`]'s polygon: its first `len` vertices.
+struct Poly {
+    v: [ClipVertex; 4],
+    len: usize,
+}
+
+impl std::ops::Deref for Poly {
+    type Target = [ClipVertex];
+    fn deref(&self) -> &[ClipVertex] {
+        &self.v[..self.len]
+    }
 }
 
 /// The fog word of [`GVertex::fog`].
@@ -291,7 +315,15 @@ pub fn mmat(
     // inverse(object) x bone, its rows renormalised): a normal in its
     // bone's space turned into the object's, where the lights are.
     let to_object = if lights.is_some() && mm.kind != Kind::Rigid { to_screen.inverse() } else { Mat4::IDENTITY };
-    let bone = |slot: u32| Mat3::from_mat4(to_object * node(slot));
+    // Each node's, worked out once for the mmat (a skin vertex takes one
+    // per weight).
+    let bones: Vec<Mat3> = if lights.is_some() && mm.kind != Kind::Rigid {
+        nodes.iter().map(|&n| Mat3::from_mat4(to_object * n)).collect()
+    } else {
+        Vec::new()
+    };
+    let bone = |slot: u32| bones.get(slot as usize).copied().unwrap_or_else(|| Mat3::from_mat4(to_object * node(slot)));
+    let body = m.body_scale();
     // Each vertex's homogeneous frame-buffer position and model-space normal.
     let (qs, normals): (Vec<Vec4>, Vec<Vec3>) = match mm.kind {
         Kind::Skin => mm
@@ -301,7 +333,7 @@ pub fn mmat(
                 let (mut q, mut n) = (Vec4::ZERO, Vec3::ZERO);
                 for e in entries {
                     let w = e.weight as f32 / 256.0;
-                    q += w * node(u32::from(e.slot)) * m.body_position(e.position).extend(1.0);
+                    q += w * node(u32::from(e.slot)) * Model::body_position_at(body, e.position).extend(1.0);
                     let normal = model::normal(e.normal);
                     n += w * if lights.is_some() { bone(u32::from(e.slot)) * normal } else { normal };
                 }
@@ -315,7 +347,7 @@ pub fn mmat(
             };
             let turn = (lights.is_some() && mm.kind == Kind::Bone).then(|| bone(mm.slot.unwrap_or(0)));
             // Bone positions as Decode_Mmat02 sends them, rigid ones as stored.
-            let at = |p: [i16; 3]| if mm.kind == Kind::Bone { m.body_position(p) } else { m.position(p) };
+            let at = |p: [i16; 3]| if mm.kind == Kind::Bone { Model::body_position_at(body, p) } else { m.position(p) };
             let q = morphed.unwrap_or(&mm.positions).iter().map(|&p| mat * at(p).extend(1.0)).collect();
             let n = (0..mm.positions.len()).map(|i| {
                 let n = mm.normals.get(i).map_or(Vec3::ZERO, |&n| model::normal(n));
@@ -418,6 +450,7 @@ pub fn mmat(
 /// blend constant is FIX / 0x80. The forms the hardware can express exactly
 /// are all the ones the game's tables use; anything else falls back to the
 /// nearest.
+#[cfg(feature = "gpu")]
 pub fn blend_state(b: Blend) -> wgpu::BlendState {
     use BlendColour::{Dest, Source, Zero};
     use wgpu::{BlendComponent, BlendFactor as F, BlendOperation as Op};
@@ -455,6 +488,7 @@ pub fn blend_state(b: Blend) -> wgpu::BlendState {
 
 /// wgpu's compare for a GS depth test: depth runs the GS's way, larger
 /// nearer ([`depth`]).
+#[cfg(feature = "gpu")]
 pub fn depth_compare(t: ZTest) -> wgpu::CompareFunction {
     match t {
         ZTest::Never => wgpu::CompareFunction::Never,
@@ -544,6 +578,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "gpu")]
     fn table_blends_are_exact_forms() {
         use wgpu::{BlendFactor as F, BlendOperation as Op};
         let mix = blend_state(Blend::MIX).color;

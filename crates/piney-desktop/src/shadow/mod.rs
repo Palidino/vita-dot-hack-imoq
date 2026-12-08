@@ -223,6 +223,9 @@ impl Shadows {
     /// `ccShadowModel::Draw` of a shadow mesh at `local_world`, with the
     /// environment's alpha, length and light, into the active packet.
     pub fn cast(&mut self, mesh: &Arc<ShadowMesh>, scale: F, local_world: M4, prelude: Prelude) {
+        if !crate::SHADOWS_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let Some(v) = self.view else { return };
         self.vf21 = prelude.vf21(self.vf21, &v, &local_world);
         let Some(k) = self.active else { return };
@@ -248,6 +251,9 @@ impl Shadows {
     /// `SetShadowPacketAll` (0x00142e70): each packet's pass, by layer, in
     /// the order the GS gets them (of one priority the newer first).
     pub fn flush(&mut self) -> Vec<(i16, Cmd)> {
+        if !crate::SHADOWS_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+            return Vec::new();
+        }
         let Some(v) = self.view else { return Vec::new() };
         let c = v.clip.map(f32::from_bits);
         let rect = [c[0] - v.offset[0], c[1] - v.offset[1], c[2] - v.offset[0], c[3] - v.offset[1]];

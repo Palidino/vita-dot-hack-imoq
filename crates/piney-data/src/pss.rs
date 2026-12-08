@@ -152,7 +152,7 @@ impl Audio {
     /// The header's size in the stream: `SShd` (8 + 0x18) and `SSbd` (8).
     pub const HEADER: usize = 40;
 
-    fn parse(kind: u8, raw: &[u8]) -> Result<Audio> {
+    fn parse(kind: u8, mut raw: Vec<u8>) -> Result<Audio> {
         if raw.len() < Self::HEADER || &raw[0..4] != b"SShd" || &raw[32..36] != b"SSbd" {
             return format_err("PSS: audio does not start with SShd / SSbd");
         }
@@ -167,7 +167,10 @@ impl Audio {
             loop_start: raw.i32_at(24)?,
             loop_end: raw.i32_at(28)?,
         };
-        Ok(Audio { kind, header, body_size: raw.u32_at(36)?, data: raw[Self::HEADER..].to_vec() })
+        let body_size = raw.u32_at(36)?;
+        // The samples are kept in the buffer they came in, not copied.
+        raw.drain(..Self::HEADER);
+        Ok(Audio { kind, header, body_size, data: raw })
     }
 
     /// The sound as interleaved 16-bit samples (left, right, left, ...) for
@@ -213,13 +216,26 @@ pub struct Pss {
 }
 
 /// Demultiplex a whole PSS file.
+///
+/// Each stream is allocated once at its full size: grown packet by packet,
+/// the 73 MB `OPENING.PSS`'s video doubled its buffer past 64 MB, more
+/// than the Vita's heap had beside the file itself.
 pub fn demux(bytes: &[u8]) -> Result<Pss> {
-    let mut video = Vec::new();
-    let mut raw_audio = Vec::new();
+    let packets = packets(bytes)?;
+    let (mut video_len, mut audio_len) = (0usize, 0usize);
+    for p in &packets {
+        match p.stream {
+            Stream::Video(0) => video_len += p.len,
+            Stream::Audio { channel: 0, .. } => audio_len += p.len,
+            _ => {}
+        }
+    }
+    let mut video = Vec::with_capacity(video_len);
+    let mut raw_audio = Vec::with_capacity(audio_len);
     let mut audio_kind = None;
     let (mut video_pts, mut audio_pts) = (None, None);
     let mut counts = [0usize; 3];
-    for p in packets(bytes)? {
+    for p in packets {
         let payload = &bytes[p.offset..p.offset + p.len];
         match p.stream {
             Stream::Video(0) => {
@@ -243,7 +259,7 @@ pub fn demux(bytes: &[u8]) -> Result<Pss> {
         return format_err("PSS: no video stream");
     }
     let audio = match audio_kind {
-        Some(kind) => Some(Audio::parse(kind, &raw_audio)?),
+        Some(kind) => Some(Audio::parse(kind, raw_audio)?),
         None => None,
     };
     Ok(Pss { video, video_pts, audio, audio_pts, counts })

@@ -371,7 +371,7 @@ impl ShadowGpu {
                 scale: scale as f32,
                 pad: 0.0,
             };
-            crate::filled(device, queue, "shadow", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&u))
+            crate::gpu::filled(device, queue, "shadow", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&u))
         };
         let bind = |layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView, buffer: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -430,7 +430,7 @@ impl ShadowGpu {
             if verts.is_empty() {
                 continue;
             }
-            let vb = crate::filled(
+            let vb = crate::gpu::filled(
                 device,
                 queue,
                 "shadow polygons",

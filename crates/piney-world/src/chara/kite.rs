@@ -192,6 +192,7 @@ pub use crate::chara::body::root;
 /// ([`piney_data::light::light_regs`]). On shaded ground the distant light
 /// is at `SleepDistantLight`'s 0.3.
 pub fn light_matrix(town: &TownLights, world: Mat4, shaded: bool) -> Lights {
+    let _prof = piney_data::prof::scope(piney_data::prof::KITE_LIGHTS);
     let shade = move |l: &Light| match l.kind {
         Kind::Distant { .. } if shaded => Light { intensity: SHADE, ..*l },
         _ => *l,

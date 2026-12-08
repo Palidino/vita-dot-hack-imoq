@@ -631,3 +631,128 @@ mod tests {
         assert_eq!(blend_color(0x00ff_0000, 0x0000_00ff, 0), colour_of(0x00ff_0000, ONE));
     }
 }
+
+/// [`light_regs`] in the host's own floats, not the EE's: for lights that
+/// are only drawn, where the exact sum costs too much (the Vita). The same
+/// steps, so the picture differs from the exact one only by rounding (and
+/// a light at the very edge of its range may fall on the other side).
+pub fn light_regs_native<I>(lights: I, ambient: V4, world: &M4) -> Regs
+where
+    I: IntoIterator<Item = Light>,
+    I::IntoIter: Clone,
+{
+    use glam::{Mat4, Vec4};
+    let f = f32::from_bits;
+    let v = |a: V4| Vec4::from_array(a.map(f));
+    let m = |a: &M4| Mat4::from_cols_array_2d(&a.map(|c| c.map(f)));
+    // 1 / x as the EE's division leaves it: 0 gives the largest float.
+    let recip = |x: f32| if x == 0.0 { f32::MAX } else { 1.0 / x };
+    let normalize = |a: Vec4| (a * recip(a.truncate().length())).truncate().extend(0.0);
+    let fade = |fo: &Falloff, val: f32, x: f32| val * (f(fo.end) - x) / (f(fo.end) - f(fo.start));
+    let along = |fo: &Falloff, val: f32, z: f32| {
+        if fo.end == 0 || z <= f(fo.start) { val } else { fade(fo, val, z) }
+    };
+    let dim = f(DIM);
+    let at = v(world[3]);
+    // Light's check_range.
+    let check = |l: &Light| -> Option<(Vec4, Vec4)> {
+        let i = f(l.intensity);
+        if i <= dim {
+            return None;
+        }
+        let beam = |matrix: &M4, far: &Falloff| {
+            // invers: the rotation's transpose, the translation turned back.
+            let mm = m(matrix);
+            let r = Mat4::from_cols(
+                mm.row(0).truncate().extend(0.0),
+                mm.row(1).truncate().extend(0.0),
+                mm.row(2).truncate().extend(0.0),
+                Vec4::ZERO,
+            );
+            let t = mm.w_axis;
+            let back = -(Mat4::from_cols(mm.x_axis, mm.y_axis, mm.z_axis, Vec4::ZERO).transpose() * t.truncate().extend(0.0));
+            let inv = Mat4::from_cols(r.x_axis, r.y_axis, r.z_axis, back.truncate().extend(t.w));
+            let p = inv * at;
+            let z = -p.z;
+            (!(z < 0.0 || (far.end != 0 && z > f(far.end)))).then_some((p.x, p.y, z, mm * v(LIGHT_VECTOR)))
+        };
+        let (dir, s) = match &l.kind {
+            Kind::Distant { dir } => (v(*dir), i),
+            Kind::Omni { pos, far } => {
+                let d = at - v(*pos);
+                let d2 = d.z * d.z + (d.x * d.x + d.y * d.y);
+                let s = if far.end == 0 {
+                    i
+                } else if d2 > f(far.end2) {
+                    return None;
+                } else {
+                    let dist = d2.sqrt();
+                    if dist <= f(far.start) { i } else { fade(far, i, dist) }
+                };
+                (normalize(d), s)
+            }
+            Kind::Direct { matrix, far, radius } => {
+                let (x, y, z, dir) = beam(matrix, far)?;
+                let r2 = x * x + y * y;
+                if r2 > f(radius.end2) {
+                    return None;
+                }
+                let s = along(far, i, z);
+                let r = r2.sqrt();
+                (dir, if r <= f(radius.start) { s } else { fade(radius, s, r) })
+            }
+            Kind::Spot { matrix, far, cone } => {
+                let (x, y, z, dir) = beam(matrix, far)?;
+                let r = (x * x + y * y).sqrt();
+                let outer = f(cone[1]) * z;
+                if r > outer {
+                    return None;
+                }
+                let s = along(far, i, z);
+                let inner = f(cone[0]) * z;
+                (dir, if r <= inner { s } else { s * (outer - r) / (outer - inner) })
+            }
+        };
+        (s > dim).then(|| (dir, v(l.colour) * s))
+    };
+    // set_light_matrix.
+    let mut normals = Mat4::IDENTITY.to_cols_array_2d().map(Vec4::from_array);
+    let mut colours = [Vec4::ZERO; 4];
+    colours[3] = v(ambient);
+    let mut slots = [0, 1, 2].map(|row| Slot { priority: -128, row });
+    for l in by_priority(lights.into_iter()) {
+        if l.priority <= slots[2].priority {
+            continue;
+        }
+        let Some((dir, colour)) = check(&l) else { continue };
+        let row = slots[2].row;
+        let new = Slot { priority: l.priority, row };
+        if l.priority <= slots[1].priority {
+            slots[2] = new;
+        } else if l.priority <= slots[0].priority {
+            slots[2] = slots[1];
+            slots[1] = new;
+        } else {
+            slots = [new, slots[0], slots[1]];
+        }
+        normals[row] = dir.truncate().extend(1.0);
+        colours[row] = colour.truncate().extend(0.0);
+    }
+    // normal_light_matrix, then its product with the world.
+    let mut n = normals.map(|r| normalize(-r));
+    n[3] = Vec4::W;
+    let product = Mat4::from_cols(n[0], n[1], n[2], n[3]).transpose() * m(world);
+    // mc_set_matrix.
+    let rows = product.to_cols_array_2d();
+    let dirs = std::array::from_fn(|k| {
+        let len2 = rows[0][k] * rows[0][k] + rows[1][k] * rows[1][k] + rows[2][k] * rows[2][k];
+        let p = if len2 == 0.0 { f32::MAX } else { 1.0 / len2.sqrt() };
+        std::array::from_fn(|j| (rows[j][k] * p).to_bits())
+    });
+    let two = f(VU_LIGHT_SCALE);
+    Regs {
+        dirs,
+        colours: std::array::from_fn(|k| std::array::from_fn(|j| (colours[k][j] * two).to_bits())),
+        ambient: [colours[3].x, colours[3].y, colours[3].z].map(f32::to_bits),
+    }
+}

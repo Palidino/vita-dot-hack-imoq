@@ -258,6 +258,9 @@ impl WaterZero {
         eye: V4,
         world_screen: &[V4; 4],
     ) {
+        if !piney_desktop::FRAME_TEXTURES_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         if let Some(st) = water_st(volume, &self.model, lw, at, eye, self.reach, world_screen) {
             self.st = Some(st);
         }
@@ -650,10 +653,15 @@ pub fn object_morph(file: &SceneFile, morph: &[(u32, Vec<(u32, f32)>)], entry: u
 /// piece again, [`Play::instances`]), then each object of `extra` no entry
 /// names, by piece and in the index's order within one.
 pub(crate) fn anm_pieces(file: &SceneFile, play: &Play, root: Mat4, extra: &[u32]) -> Vec<(u32, u32, Mat4)> {
-    let mut out: Vec<(u32, u32, Mat4)> =
-        play.instances(file, root).into_iter().map(|i| (i.entry, i.object, i.world)).collect();
+    let _prof = piney_data::prof::scope(piney_data::prof::ANM_PIECES);
+    // Only drawn: the cheap product where exactness is not asked for.
+    let mul = piney_desktop::draw_mul();
+    let tracks = play.drawn_tracks(file);
+    let instances = play.instances_from(file, root, mul, &tracks);
+    let rest = play.worlds_from(file, root, extra, &instances, mul, &tracks);
+    let mut out: Vec<(u32, u32, Mat4)> = instances.into_iter().map(|i| (i.entry, i.object, i.world)).collect();
     let named: std::collections::HashSet<u32> = out.iter().map(|p| p.1).collect();
-    let rest = play.worlds(file, root, extra).into_iter().filter(|(o, _)| !named.contains(o));
+    let rest = rest.into_iter().filter(|(o, _)| !named.contains(o));
     out.extend(rest.map(|(o, w)| (o, o, w)));
     out.sort_by_key(|p| p.1);
     out

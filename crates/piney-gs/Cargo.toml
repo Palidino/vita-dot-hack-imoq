@@ -11,10 +11,15 @@ piney-data.workspace = true
 piney-draw.workspace = true
 glam.workspace = true
 flate2.workspace = true
-wgpu = "30.0.1"
-pollster = "1.0.1"
-bytemuck = { version = "1.25.2", features = ["derive"] }
+wgpu = { version = "30.0.1", optional = true }
+pollster = { version = "1.0.1", optional = true }
+bytemuck = { version = "1.25.2", features = ["derive"], optional = true }
 tracing.workspace = true
+
+[features]
+# The wgpu renderer (Gs, Presenter). Off for the Vita, which draws with vitaGL.
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
 [lints]
 workspace = true

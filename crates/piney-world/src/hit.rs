@@ -870,6 +870,7 @@ impl Hits {
     /// around the sphere at `pos + height`, and `attribute` its ground.
     /// 1 when a character was touched, plus 2 when the town was.
     pub fn collision_detection(&mut self, body: &mut Body) -> i32 {
+        let _prof = piney_data::prof::scope(piney_data::prof::COLLISION);
         body.offset = [0; 4];
         self.char_type = 0;
         self.sync(body);

@@ -8,11 +8,16 @@ publish.workspace = true
 
 [dependencies]
 piney-data.workspace = true
-cpal = "0.18.2"
+cpal = { version = "0.18.2", optional = true }
 tracing.workspace = true
 
 [dev-dependencies]
 piney-stream.workspace = true
+
+[features]
+# Playing through the default output device with cpal. Off for the Vita.
+default = ["output"]
+output = ["dep:cpal"]
 
 [lints]
 workspace = true

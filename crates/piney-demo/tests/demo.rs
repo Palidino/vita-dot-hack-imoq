@@ -289,6 +289,27 @@ fn no_card_asks_and_goes_on() {
 }
 
 #[test]
+fn selected_label_stays_under_the_glow() {
+    let Some(mut r) = Run::new(Config { first_boot: false, ..Config::default() }) else { return };
+    r.until(20, |d| d.phase() == Phase::Title);
+    let mut frame = Frame::new();
+    for _ in 0..180 {
+        frame = r.step(Buttons::NONE);
+    }
+    let file = r.d.file();
+    let names: Vec<_> = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            Cmd::Model(m) => file.ccs.object_name(m.model),
+            _ => None,
+        })
+        .collect();
+    assert!(names.iter().any(|n| n.contains("men_1")), "{names:?}");
+    assert!(names.iter().any(|n| n.contains("lig_")), "{names:?}");
+}
+
+#[test]
 fn soft_reset_skips_the_logos() {
     let Some(mut r) = Run::new(Config { first_boot: false, ..Config::default() }) else { return };
     r.until(20, |d| d.phase() == Phase::Title);

@@ -170,7 +170,7 @@ pub fn build() -> Option<PathBuf> {
 
 /// Where a disc image's port data lives ([`Places::image_data`]).
 pub fn image_data(image: &Path) -> Option<PathBuf> {
-    let len = std::fs::metadata(image).ok()?.len();
+    let len = crate::disc_file::len(image).ok()?;
     let stem = image.file_stem()?.to_string_lossy().into_owned();
     places().map(|p| p.image_data(&stem, len))
 }

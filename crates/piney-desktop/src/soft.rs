@@ -9,6 +9,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+#[path = "soft_batch.rs"]
+pub mod batch;
+
 use glam::{Mat4, Vec4};
 use piney_data::archive::Archive;
 use piney_data::ccs::Ccs;
@@ -22,10 +25,13 @@ use piney_draw::{
 
 /// A texture as palette colours in GS units, stored row order.
 #[derive(Clone)]
-struct Image {
+pub struct Image {
     w: usize,
     h: usize,
     texels: Vec<[u8; 4]>,
+    /// The smallest texel alpha, for a texture [`Assets::image`] decoded
+    /// (worked out then, ahead of drawing); 0 for the rest.
+    floor: u8,
 }
 
 impl Image {
@@ -68,36 +74,137 @@ impl Image {
 }
 
 struct FileData {
+    /// This load's number: a GPU mesh made from its models is kept under it
+    /// (`batch::MeshDraw::key`), and a file read again is a new load.
+    id: u64,
     ccs: Ccs,
     scene: Scene,
     models: HashMap<u32, Rc<Model>>,
+    /// Each texture's CLUT by the texture's object (the first texture of
+    /// that object, as a search would find it); None where the textures do
+    /// not read. Made on first use: reading the textures copies every
+    /// texel of the file, which once a model material a frame cost the
+    /// Vita most of its frame.
+    tex_cluts: std::cell::OnceCell<Option<HashMap<u32, u32>>>,
+}
+
+impl FileData {
+    fn tex_cluts(&self) -> Option<&HashMap<u32, u32>> {
+        self.tex_cluts
+            .get_or_init(|| {
+                let (textures, _) = texture::read(&self.ccs).ok()?;
+                let mut by_object = HashMap::new();
+                for t in &textures {
+                    by_object.entry(t.object).or_insert(t.clut);
+                }
+                Some(by_object)
+            })
+            .as_ref()
+    }
 }
 
 /// Textures and models, read on first use.
 pub struct Assets {
     archive: std::sync::Arc<Archive>,
+    /// Files looked up before the archive's: a stream's own, while it
+    /// plays (`piney_gs::Assets::set_overlay`).
+    overlay: Option<std::sync::Arc<Archive>>,
     files: HashMap<String, Option<Rc<FileData>>>,
     images: HashMap<(String, u32, u32), Option<Rc<Image>>>,
+    /// Time spent reading what was not kept (files inflated and parsed,
+    /// textures decoded), since the caller last took it ([`Assets::take_load_time`]).
+    load_time: std::time::Duration,
+    /// The files read since [`Assets::take_read`], and how many times
+    /// [`Assets::trim`] has forgotten everything.
+    read: Vec<String>,
+    pub trims: u32,
+    /// Each decoded texture's smallest texel alpha, and each model mmat's
+    /// smallest vertex alpha (by file load, model, mmat): what can be said
+    /// of a fragment's alpha before drawing it.
+    mmat_alpha_floor: HashMap<(u64, u32, u32), u8>,
 }
 
 impl Assets {
     pub fn new(archive: std::sync::Arc<Archive>) -> Self {
-        Assets { archive, files: HashMap::new(), images: HashMap::new() }
+        Assets { archive, overlay: None, files: HashMap::new(), images: HashMap::new(), load_time: Default::default(), read: Vec::new(), trims: 0, mmat_alpha_floor: HashMap::new() }
+    }
+
+    /// The archive looked in first (a stream's), or none. A change forgets
+    /// what was read, since the same names may now be other files.
+    pub fn set_overlay(&mut self, overlay: Option<std::sync::Arc<Archive>>) {
+        let same = match (&self.overlay, &overlay) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if !same {
+            self.overlay = overlay;
+            self.mmat_alpha_floor.clear();
+            self.files.clear();
+            self.images.clear();
+        }
+    }
+
+    /// Forget everything read once more than `files` files or `images`
+    /// textures are kept: a small machine (the Vita) cannot keep every
+    /// texture of a whole game.
+    pub fn trim(&mut self, files: usize, images: usize) {
+        if self.files.len() > files || self.images.len() > images {
+            self.trims += 1;
+            self.mmat_alpha_floor.clear();
+            self.files.clear();
+            self.images.clear();
+        }
+    }
+
+    /// The time spent reading files and textures that were not kept, since
+    /// the last call.
+    pub fn take_load_time(&mut self) -> std::time::Duration {
+        std::mem::take(&mut self.load_time)
+    }
+
+    /// Reads `stem` now, if it is not kept, so that its first draw does
+    /// not: true when it was read.
+    pub fn preload(&mut self, stem: &str) -> bool {
+        let new = !self.files.contains_key(stem);
+        if new {
+            self.file(stem);
+        }
+        new
+    }
+
+    /// The files read since the last call.
+    pub fn take_read(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.read)
+    }
+
+    /// Files and textures kept.
+    pub fn kept(&self) -> (usize, usize) {
+        (self.files.len(), self.images.len())
     }
 
     fn file(&mut self, stem: &str) -> Option<Rc<FileData>> {
         if let Some(f) = self.files.get(stem) {
             return f.clone();
         }
+        let t0 = std::time::Instant::now();
+        self.read.push(stem.to_string());
         let f = (|| -> piney_data::Result<FileData> {
-            let ccs = Ccs::parse(self.archive.inflate_named(stem)?)?;
+            let bytes = match self.overlay.as_ref().and_then(|o| o.inflate_named(stem).ok()) {
+                Some(b) => b,
+                None => self.archive.inflate_named(stem)?,
+            };
+            let ccs = Ccs::parse(bytes)?;
             let scene = Scene::read(&ccs)?;
             let models = model::models(&ccs)?.into_iter().map(|m| (m.object, Rc::new(m))).collect();
-            Ok(FileData { ccs, scene, models })
+            static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(FileData { id, ccs, scene, models, tex_cluts: std::cell::OnceCell::new() })
         })()
         .ok()
         .map(Rc::new);
         self.files.insert(stem.to_string(), f.clone());
+        self.load_time += t0.elapsed();
         f
     }
 
@@ -106,13 +213,16 @@ impl Assets {
         if let Some(i) = self.images.get(&key) {
             return i.clone();
         }
-        let img = self.file(stem).and_then(|f| {
+        let f = self.file(stem);
+        self.read.push(format!("{stem}#{tex:x}/{clut:x}"));
+        let t0 = std::time::Instant::now();
+        let img = f.and_then(|f| {
             let (textures, cluts) = texture::read(&f.ccs).ok()?;
             let t = textures.iter().find(|t| t.object == tex)?;
             let c = cluts.get(&clut).or_else(|| cluts.get(&t.clut))?;
             let (w, h) = (t.width(0) as usize, t.height(0) as usize);
             let px = &t.levels.first()?.pixels;
-            let texels = (0..w * h)
+            let texels: Vec<[u8; 4]> = (0..w * h)
                 .map(|i| {
                     let idx = match t.psm {
                         PSMT8 => px.get(i).copied().unwrap_or(0) as usize,
@@ -122,10 +232,25 @@ impl Assets {
                     c.colours.get(idx).copied().unwrap_or([255, 0, 255, 128])
                 })
                 .collect();
-            Some(Rc::new(Image { w, h, texels }))
+            let floor = texels.iter().map(|t: &[u8; 4]| t[3]).min().unwrap_or(0);
+            Some(Rc::new(Image { w, h, texels, floor }))
         });
         self.images.insert(key, img.clone());
+        self.load_time += t0.elapsed();
         img
+    }
+
+
+    /// The smallest vertex alpha of `model`'s mmat `index` in the file of
+    /// load `file` (128 for a vertex without a colour, as the vertex
+    /// buffers fill it).
+    fn mmat_alpha_floor(&mut self, file: u64, model: u32, index: u32, m: &Model) -> u8 {
+        *self.mmat_alpha_floor.entry((file, model, index)).or_insert_with(|| {
+            let Some(mm) = m.mmats.get(index as usize) else { return 0 };
+            let n = mm.positions.len().max(mm.skin.len());
+            let own = mm.colours.iter().map(|c| c[3]).min().unwrap_or(128);
+            if mm.colours.len() < n { own.min(128) } else { own }
+        })
     }
 
     fn material_texture(&mut self, stem: &str, mat: Option<u32>, m: &ModelDraw) -> Option<(u32, u32)> {
@@ -133,9 +258,8 @@ impl Assets {
         let material = f.scene.materials.get(&mat?)?;
         let texture =
             mat.and_then(|o| m.tex_swaps.iter().find(|(from, _)| *from == o)).map_or(material.texture, |s| s.1);
-        let (textures, _) = texture::read(&f.ccs).ok()?;
-        let t = textures.iter().find(|t| t.object == texture)?;
-        Some((t.object, piney_draw::clut_of(&m.clut_swaps, mat, t.clut)))
+        let clut = *f.tex_cluts()?.get(&texture)?;
+        Some((texture, piney_draw::clut_of(&m.clut_swaps, mat, clut)))
     }
 }
 
@@ -153,7 +277,7 @@ fn upload_image(u: &Upload) -> Image {
             u.clut.get(idx as usize).map_or([0; 4], |c| c.0)
         })
         .collect();
-    Image { w, h, texels }
+    Image { w, h, texels, floor: 0 }
 }
 
 /// The frame buffer.
@@ -247,7 +371,7 @@ impl Canvas {
                 if inside { self.px[py as usize * self.w + px as usize] } else { [0; 4] }
             })
             .collect();
-        Image { w, h, texels }
+        Image { w, h, texels, floor: 0 }
     }
 
     /// The whole buffer resampled to `width` x `height` ([`TexRef::ScaledFrame`]):
@@ -274,7 +398,7 @@ impl Canvas {
                 })
             })
             .collect();
-        Image { w, h, texels }
+        Image { w, h, texels, floor: 0 }
     }
 
     /// The whole buffer point-sampled into `width` x `height`
@@ -289,7 +413,7 @@ impl Canvas {
                 self.px[y * self.w + x]
             })
             .collect();
-        Image { w, h, texels }
+        Image { w, h, texels, floor: 0 }
     }
 
     /// The buffer as 8-bit RGBA for a PNG (alpha opaque).
@@ -508,7 +632,7 @@ impl Canvas {
             TexRef::Upload(id) => uploads.get(id).cloned().map(Rc::new),
             TexRef::Ccs { file, texture, clut } => assets.image(file, *texture, *clut),
             &TexRef::FrameBuffer { x, y, width, height } => Some(Rc::new(self.region(x, y, width, height))),
-            TexRef::PreviousFrame => Some(Rc::new(Image { w: self.w, h: self.h, texels: self.previous.clone() })),
+            TexRef::PreviousFrame => Some(Rc::new(Image { w: self.w, h: self.h, texels: self.previous.clone(), floor: 0 })),
             &TexRef::ScaledFrame { width, height } => Some(Rc::new(self.scaled(width, height))),
             &TexRef::SampledFrame { width, height } => Some(Rc::new(self.sampled(width, height))),
         });
@@ -629,6 +753,168 @@ impl Canvas {
             }
         }
     }
+}
+
+/// One projected triangle. `tex` is an index into [`Projected::texture`],
+/// or `0xffff` when the triangle is untextured.
+#[derive(Clone, Copy)]
+pub struct ProjTri {
+    pub tex: u16,
+    pub blend: u8,
+    pub xyz: [[f32; 4]; 3],
+    pub rgb: [[u8; 4]; 3],
+}
+
+/// A frame projected to screen triangles, with each texture kept on its own.
+/// Packing every texture into one byte buffer grows that buffer to
+/// 4,194,304 bytes once the picture passes 2 MiB, and that allocation is
+/// what aborted the Vita.
+pub struct Projected {
+    pub width: i32,
+    pub height: i32,
+    textures: Vec<Rc<Image>>,
+    tris: Vec<ProjTri>,
+}
+
+impl Projected {
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
+
+    /// Width, height, and texels in GS alpha (0x80 = 1.0).
+    pub fn texture(&self, index: usize) -> (u16, u16, &[[u8; 4]]) {
+        let image = &self.textures[index];
+        (image.w as u16, image.h as u16, &image.texels)
+    }
+
+    pub fn tris(&self) -> &[ProjTri] {
+        &self.tris
+    }
+}
+
+/// The same projection as [`export_mesh`], without copying every texture
+/// into one allocation.
+pub fn project(frame: &Frame, assets: &mut Assets) -> Projected {
+    let mut textures: Vec<(String, u32, u32, Rc<Image>)> = Vec::new();
+    let mut tris: Vec<ProjTri> = Vec::new();
+    let tex_id = |textures: &mut Vec<(String, u32, u32, Rc<Image>)>,
+                  assets: &mut Assets,
+                  stem: &str,
+                  tex: u32,
+                  clut: u32|
+     -> Option<u16> {
+        if let Some(i) = textures.iter().position(|t| t.0 == stem && t.1 == tex && t.2 == clut) {
+            return Some(i as u16);
+        }
+        let image = assets.image(stem, tex, clut)?;
+        textures.push((stem.to_string(), tex, clut, image));
+        Some((textures.len() - 1) as u16)
+    };
+    for cmd in &frame.cmds {
+        let Cmd::Model(m) = cmd else { continue };
+        let Some(file) = assets.file(&m.file) else { continue };
+        let Some(model) = file.models.get(&m.model).cloned() else { continue };
+        let to_screen = Mat4::from_cols_array_2d(&m.to_screen);
+        let lit = model.mtype & 7 != 0;
+        let targets: Vec<(Rc<Model>, f32)> =
+            m.morph.iter().filter_map(|&(t, w)| file.models.get(&t).cloned().map(|t| (t, w))).collect();
+        let borrowed: Vec<(&Model, f32)> = targets.iter().map(|(t, w)| (&**t, *w)).collect();
+        for md in &m.mmats {
+            let Some(mm) = model.mmats.get(md.index as usize) else { continue };
+            let morphed = if borrowed.is_empty() { None } else { model.morph(md.index as usize, &borrowed) };
+            let positions = morphed.as_deref().unwrap_or(&mm.positions);
+            let tex = assets.material_texture(&m.file, mm.material, m);
+            let tid = tex.and_then(|(t, c)| tex_id(&mut textures, assets, &m.file, t, c));
+            let image = tid.and_then(|i| textures.get(i as usize).map(|t| t.3.clone()));
+            let texw = image.as_ref().map_or((1.0, 1.0), |i| (i.w as f32, i.h as f32));
+            let mut verts: Vec<Option<[f32; 4]>> = Vec::new();
+            let mut cols: Vec<[u8; 4]> = Vec::new();
+            for i in 0..mm.positions.len() {
+                let p = match mm.kind {
+                    model::Kind::Bone => model.body_position(positions[i]),
+                    _ => model.position(positions[i]),
+                };
+                let q: Vec4 = to_screen * p.extend(1.0);
+                if q.w <= 0.0 {
+                    verts.push(None);
+                    cols.push([0; 4]);
+                    continue;
+                }
+                let inv = 1.0 / q.w;
+                let (x, y) = (q.x * inv, q.y * inv);
+                let st = mm.uvs.get(i).copied().unwrap_or([0, 0]);
+                let u = (f32::from(st[0]) + f32::from(md.uv_row[0])) / 256.0 * texw.0;
+                let v = (f32::from(st[1]) + f32::from(md.uv_row[1])) / 256.0 * texw.1;
+                let c = if lit {
+                    [128.0, 128.0, 128.0, (128.0 * md.alpha).floor()]
+                } else {
+                    let c = mm.colours.get(i).copied().unwrap_or([128; 4]);
+                    [f32::from(c[0]), f32::from(c[1]), f32::from(c[2]), (f32::from(c[3]) * md.alpha).floor()]
+                };
+                let byte = |n: f32| (n * 2.0).clamp(0.0, 255.0) as u8;
+                verts.push(Some([x, y, u, v]));
+                cols.push([byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3])]);
+            }
+            for t in model::strip_triangles(&mm.flags) {
+                let ok = t.iter().all(|&k| verts.get(k as usize).and_then(|v| v.as_ref()).is_some());
+                if !ok {
+                    continue;
+                }
+                let xyz = t.map(|k| verts[k as usize].unwrap());
+                let rgb = t.map(|k| cols[k as usize]);
+                let blend_id = match m.state.blend {
+                    Some(b)
+                        if b.b == piney_draw::BlendColour::Zero && b.d == piney_draw::BlendColour::Dest =>
+                    {
+                        1
+                    }
+                    _ => 0,
+                };
+                tris.push(ProjTri { tex: tid.unwrap_or(0xffff), blend: blend_id, xyz, rgb });
+            }
+        }
+    }
+    Projected { width: i32::from(frame.width), height: i32::from(frame.height), textures: textures.into_iter().map(|t| t.3).collect(), tris }
+}
+
+/// Screen-space triangles for one frame the game handed `piney-draw`, in
+/// command order. Textures are RGBA8 (GS 0x80 scaled to 255). This is the
+/// same projection `Canvas::model` uses, so a GL presenter can draw the
+/// commands instead of blitting a finished picture.
+pub fn export_mesh(frame: &Frame, assets: &mut Assets) -> Vec<u8> {
+    let projected = project(frame, assets);
+    let pixels: usize = (0..projected.texture_count()).map(|i| projected.texture(i).2.len() * 4).sum();
+    let mut out = Vec::new();
+    out.reserve_exact(14 + 6 * projected.texture_count() + pixels + 4 + projected.tris().len() * 63);
+    out.extend_from_slice(b"PFR2");
+    out.extend_from_slice(&frame.width.to_le_bytes());
+    out.extend_from_slice(&frame.height.to_le_bytes());
+    out.extend_from_slice(&frame.clear.0);
+    out.extend_from_slice(&(projected.texture_count() as u16).to_le_bytes());
+    for i in 0..projected.texture_count() {
+        let (w, h, texels) = projected.texture(i);
+        out.extend_from_slice(&(i as u16).to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        for texel in texels {
+            let a = (u16::from(texel[3]) * 2).min(255) as u8;
+            out.extend_from_slice(&[texel[0], texel[1], texel[2], a]);
+        }
+    }
+    out.extend_from_slice(&(projected.tris().len() as u32).to_le_bytes());
+    for tri in projected.tris() {
+        let (tid, blend_id, xyz, rgb) = (tri.tex, tri.blend, tri.xyz, tri.rgb);
+        out.extend_from_slice(&tid.to_le_bytes());
+        out.push(blend_id);
+        for k in 0..3 {
+            out.extend_from_slice(&xyz[k][0].to_le_bytes());
+            out.extend_from_slice(&xyz[k][1].to_le_bytes());
+            out.extend_from_slice(&xyz[k][2].to_le_bytes());
+            out.extend_from_slice(&xyz[k][3].to_le_bytes());
+            out.extend_from_slice(&rgb[k]);
+        }
+    }
+    out
 }
 
 fn r_copy<'a>(r: &Raster<'a>) -> Raster<'a> {

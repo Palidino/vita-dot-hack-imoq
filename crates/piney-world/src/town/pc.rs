@@ -685,6 +685,7 @@ impl RtownPc {
     /// on a SEARCH PC runs its `searchMode`, meets no one, makes no steps'
     /// sounds, and while it goes keeps the fade `routine` runs.
     pub fn main(&mut self, ctx: &mut NpcCtx, t: &mut TownPcs) {
+        let _prof = piney_data::prof::scope(piney_data::prof::TOWN_PC);
         self.core.ch.pos_p = w2p(self.core.ch.pos, ctx.player);
         let hidden = match (self.think_mode, self.search) {
             (0, false) => self.normal_mode(ctx, t),
@@ -726,9 +727,10 @@ impl RtownPc {
     /// `rtpcCheckNote` on a step note: its sound and dust.
     fn step_note(&mut self, param: u32) {
         let c = &self.core.ch;
-        let worlds = c.body.worlds(&c.play, c.root());
+        // Each foot's of the body's worlds, along its own parents only.
+        let root = c.root();
         let foot = |name: &str| {
-            let t = worlds.get(&c.body.file.ccs.find_object(name)?)?.w_axis;
+            let t = c.body.world_of(&c.play, root, c.body.file.ccs.find_object(name)?)?.w_axis;
             Some([t.x.to_bits(), t.y.to_bits(), t.z.to_bits(), ONE])
         };
         let feet = foot("OBJ_t0 l foot").zip(foot("OBJ_t0 r foot")).map(|(l, r)| [l, r]);

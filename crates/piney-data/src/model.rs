@@ -101,7 +101,7 @@ pub struct Model {
 /// extension `y`; `(r << 16 | r) << 16 | r` then leaves `x.lo` in lane 0,
 /// `x.lo | x.hi` in lane 1 and `x.lo | x.hi | y.lo` in lane 2. All three are
 /// the weight for weights in [0, 8); a negative one leaves y and z at -1.
-fn lanes(w: f32) -> [i16; 3] {
+pub fn lanes(w: f32) -> [i16; 3] {
     let x = (w * 4096.0) as i32 as u32;
     let y: u32 = if w.to_bits() >> 31 != 0 { 0xffff_ffff } else { 0 };
     let (lo, hi) = (x & 0xffff, x >> 16);
@@ -126,23 +126,8 @@ impl Model {
         if base.is_empty() {
             return None;
         }
-        let targets: Vec<(Vec<[i16; 3]>, [i16; 3])> = targets
-            .iter()
-            .filter_map(|&(t, w)| {
-                let tp = &t.mmats.get(index)?.positions;
-                // `div.s`, then per value `vitof0`, `mul.s` and `vftoi0`, in
-                // the EE's truncating arithmetic.
-                let rescale = t.scale != self.scale;
-                let f = ee::div(t.scale.to_bits(), self.scale.to_bits());
-                let tp = tp
-                    .iter()
-                    .map(
-                        |p| if rescale { p.map(|v| ee::to_int(ee::mul(f, ee::from_int(v.into()))) as i16) } else { *p },
-                    )
-                    .collect();
-                Some((tp, lanes(w)))
-            })
-            .collect();
+        let targets: Vec<(Vec<[i16; 3]>, [i16; 3])> =
+            targets.iter().filter_map(|&(t, w)| Some((self.morph_target(index, t)?, lanes(w)))).collect();
         Some(
             base.iter()
                 .enumerate()
@@ -159,6 +144,22 @@ impl Model {
         )
     }
 
+    /// Mmat `index`'s positions in `target`, brought to this model's
+    /// vertex scale as [`Model::morph`] brings them; None when the target
+    /// has no such mmat.
+    pub fn morph_target(&self, index: usize, target: &Model) -> Option<Vec<[i16; 3]>> {
+        let tp = &target.mmats.get(index)?.positions;
+        // `div.s`, then per value `vitof0`, `mul.s` and `vftoi0`, in the
+        // EE's truncating arithmetic.
+        let rescale = target.scale != self.scale;
+        let f = ee::div(target.scale.to_bits(), self.scale.to_bits());
+        Some(
+            tp.iter()
+                .map(|p| if rescale { p.map(|v| ee::to_int(ee::mul(f, ee::from_int(v.into()))) as i16) } else { *p })
+                .collect(),
+        )
+    }
+
     pub fn position(&self, p: [i16; 3]) -> Vec3 {
         Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) * self.unit()
     }
@@ -168,13 +169,28 @@ impl Model {
     /// then `sceVu0ScaleVector` by `vertexScale / 256` (the `div.s` at
     /// 0x0014a68c), as float bits.
     pub fn body_words(&self, p: [i16; 3]) -> [u32; 3] {
-        let s = ee::div(self.scale.to_bits(), F256);
+        Self::body_words_at(self.body_scale(), p)
+    }
+
+    /// The factor [`Model::body_words`] multiplies by: `vertexScale / 256`.
+    pub fn body_scale(&self) -> u32 {
+        ee::div(self.scale.to_bits(), F256)
+    }
+
+    /// [`Model::body_words`] with its factor ([`Model::body_scale`]) worked
+    /// out once for many vertices.
+    pub fn body_words_at(s: u32, p: [i16; 3]) -> [u32; 3] {
         p.map(|c| ee::mul(ee::div(ee::from_int(i32::from(c)), F16), s))
     }
 
     /// [`Model::body_words`] as a point.
     pub fn body_position(&self, p: [i16; 3]) -> Vec3 {
         Vec3::from_array(self.body_words(p).map(f32::from_bits))
+    }
+
+    /// [`Model::body_words_at`] as a point.
+    pub fn body_position_at(s: u32, p: [i16; 3]) -> Vec3 {
+        Vec3::from_array(Self::body_words_at(s, p).map(f32::from_bits))
     }
 
     /// The box `ccModel` +4 points at for a rigid model (none for a bone or

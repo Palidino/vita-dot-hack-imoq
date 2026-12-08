@@ -36,6 +36,18 @@ pub fn mul_matrix(a: &M4, b: &M4) -> M4 {
     b.map(|row| apply(a, row))
 }
 
+/// [`mul_matrix`] in the host's own floats (rounding to nearest, not the
+/// EE's truncation): for matrices only drawn, never read back by the game.
+pub fn mul_matrix_native(a: &M4, b: &M4) -> M4 {
+    let f = |x: u32| f32::from_bits(x);
+    b.map(|row| {
+        let v = row.map(f);
+        std::array::from_fn(|i| {
+            (f(a[0][i]) * v[0] + f(a[1][i]) * v[1] + f(a[2][i]) * v[2] + f(a[3][i]) * v[3]).to_bits()
+        })
+    })
+}
+
 /// `sceVu0AddVector` (0x00110888): every lane.
 pub fn vadd(a: V4, b: V4) -> V4 {
     std::array::from_fn(|i| add(a[i], b[i]))

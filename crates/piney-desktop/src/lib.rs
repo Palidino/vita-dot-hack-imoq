@@ -41,11 +41,41 @@ pub mod staffroll;
 pub mod view;
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use piney_data::archive::Archive;
 use piney_data::iso::Iso;
 use piney_draw::Frame;
 use piney_input::Pad;
+
+/// Not the game's: whether the renderer draws shadow packets
+/// ([`shadow::Shadows`]). Off, models cast no shadows and the packets give
+/// no passes: the work is the draw's alone (its VU state stays in the
+/// shadow code), so the game steps the same.
+pub static SHADOWS_DRAWN: AtomicBool = AtomicBool::new(true);
+
+/// Not the game's: whether the renderer draws models textured with a copy
+/// of the frame buffer (the towns' water). Off, the water's screen-point
+/// texture coordinates (`waterUVModifi2`) are not worked out: only that
+/// draw reads them.
+pub static FRAME_TEXTURES_DRAWN: AtomicBool = AtomicBool::new(true);
+
+/// Not the game's: whether matrices that are only drawn (characters' and
+/// town animations' bones for their models) are multiplied in the EE's
+/// exact float arithmetic. Off, they are multiplied in the host's floats
+/// ([`piney_data::vu0::mul_matrix_native`]): an ulp or so apart, much
+/// cheaper where the exact form is slow (the Vita); what the game reads
+/// back is always exact.
+pub static EXACT_DRAW_MATRICES: AtomicBool = AtomicBool::new(true);
+
+/// The matrix product [`EXACT_DRAW_MATRICES`] picks for drawn matrices.
+pub fn draw_mul() -> fn(&piney_data::vu0::M4, &piney_data::vu0::M4) -> piney_data::vu0::M4 {
+    if EXACT_DRAW_MATRICES.load(std::sync::atomic::Ordering::Relaxed) {
+        piney_data::vu0::mul_matrix
+    } else {
+        piney_data::vu0::mul_matrix_native
+    }
+}
 
 pub use save::{
     FIELD_AMBIENT, InitText, MOVE_TEX_ROWS, MailState, SCROLL_STATICS, SIGN_TABLES, SaveState, Signs, TownSigns,

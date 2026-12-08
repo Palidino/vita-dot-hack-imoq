@@ -112,7 +112,7 @@ pub struct Session {
     setup_mode: bool,
     /// The picture on screen: the last frame of The World the layers
     /// flipped to, held through a change of scene's fade.
-    shown: Option<Frame>,
+    shown: Option<std::rc::Rc<Frame>>,
     /// `ccLoadDisp`, put up as a scene's set-up loads its files, whether
     /// the set-up has reached that load (its event passes made) and whether
     /// the scene has started (`ccSnd.gameStart`).
@@ -145,6 +145,7 @@ pub struct Session {
     /// ([`crate::settings`]): the file, the options last seen in the
     /// save, and the stage they were seen in.
     settings_path: Option<PathBuf>,
+    #[cfg(feature = "window")]
     settings: Option<crate::settings::Settings>,
     settings_stage: u8,
     /// `game.pauseFlag` (`ccGame +0x7c`): the modes' last write, kept
@@ -155,7 +156,12 @@ pub struct Session {
     /// frame the screen last showed in a playing mode, which it holds.
     pause: Option<piney_demo::pause::Pause>,
     game_fade: piney_demo::fade::ScFade,
-    last_shown: Option<Frame>,
+    last_shown: Option<std::rc::Rc<Frame>>,
+    /// Whether the caller hands each frame back once drawn
+    /// ([`Session::return_frame`]), which `shown` and `last_shown` then
+    /// keep rather than a copy; and which of them wait for this frame's.
+    returns_frames: bool,
+    keep: Option<(bool, bool)>,
     /// `fontSys` and the volume's two pause texts, made at the first pause.
     pause_font: Option<(piney_desktop::sprite::Sprite, [Vec<u8>; 2])>,
     /// Not the game's: the disc's volume, and whoever listens to what
@@ -276,12 +282,15 @@ impl Session {
             sys_frames: 0,
             logos_played: 0,
             settings_path: None,
+            #[cfg(feature = "window")]
             settings: None,
             settings_stage: u8::MAX,
             pause_flag: false,
             pause: None,
             game_fade: Default::default(),
             last_shown: None,
+            returns_frames: false,
+            keep: None,
             pause_font: None,
             volume,
             listeners,
@@ -408,6 +417,27 @@ impl Session {
         let mut session = Session::bare(iso, archive, false, card, false);
         session.resume_in(state, vm, Resume::World(Box::new(InWorld { scene, world_man, spcs: None })))?;
         Ok(session)
+    }
+
+    /// A new game logged straight in to the first town (Mac Anu on
+    /// Infection), with no event task: for tools that need The World
+    /// without the desktop's way there.
+    pub fn new_game_in_town(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>) -> Result<Self, String> {
+        let mut disc = piney_data::iso::Iso::open(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
+        let mut state = crate::world::new_game_state(&mut disc)?;
+        state.save.set_u8(piney_data::save::offset::LAST_TOWN, 0);
+        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        Session::in_world(iso, archive, card, state, None, scene, None)
+    }
+
+    /// A new game's first Log in with the story's event task: the opening
+    /// cutscene in the first town (event 2 on Infection), as the desktop's
+    /// way there reaches it.
+    pub fn new_game_opening(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>) -> Result<Self, String> {
+        let mut disc = piney_data::iso::Iso::open(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
+        let (mut state, vm) = crate::world::new_game_events(&mut disc)?;
+        let scene = piney_world::area::Scene::log_in(&mut state.save);
+        Session::in_world(iso, archive, card, state, Some(vm), scene, None)
     }
 
     /// A game resumed on `state` with the event task `vm` (the story's start
@@ -639,6 +669,7 @@ impl Session {
     /// mode the kept ones put into its save (a mode's set-up may have made
     /// its own); else, when the save's differ from those last seen, a menu
     /// changed them, and the file takes them.
+    #[cfg(feature = "window")]
     fn keep_settings(&mut self) {
         use crate::settings::Settings;
         let Some(path) = self.settings_path.clone() else { return };
@@ -669,6 +700,12 @@ impl Session {
             Some(_) => {}
             None => self.settings = Some(now),
         }
+    }
+
+    /// No settings file without the window's settings (the Vita).
+    #[cfg(not(feature = "window"))]
+    fn keep_settings(&mut self) {
+        let _ = (&self.settings_path, self.settings_stage);
     }
 
     /// The save of the stage that holds one: the desktop's, the board's,
@@ -1006,6 +1043,7 @@ impl Session {
         let text = InitText::from_disc(&mut disc).map_err(|e| format!("ccSaveData::Init: {e}"))?;
         let mut state = SaveState::fresh_with(&text);
         // The options kept across the parts, over the new save's.
+        #[cfg(feature = "window")]
         if let Some(s) = self.settings_path.as_deref().and_then(crate::settings::Settings::load) {
             s.apply(&mut state.save);
         }
@@ -1053,6 +1091,28 @@ impl Session {
     /// The mother's playing test: the mode's set-up returned with
     /// `eventMng.enablePhase` 4 ([`Mode::in_play`]); never the title (no
     /// `ccEnableThEvent`), nor from a `ChangeRequest` (`ccDisableThEvent`).
+    /// Whether the caller will hand each frame back once drawn
+    /// ([`Session::return_frame`]): the session then keeps that frame as the
+    /// picture on screen (for a pause, or a change of scene's fade) rather
+    /// than a copy made each frame.
+    pub fn set_returns_frames(&mut self, on: bool) {
+        self.returns_frames = on;
+    }
+
+    /// The frame [`Mode::step`] last returned, drawn and handed back (with
+    /// [`Session::set_returns_frames`] on), unchanged.
+    pub fn return_frame(&mut self, frame: Frame) {
+        if let Some((shown, last)) = self.keep.take() {
+            let f = std::rc::Rc::new(frame);
+            if shown {
+                self.shown = Some(f.clone());
+            }
+            if last {
+                self.last_shown = Some(f);
+            }
+        }
+    }
+
     fn stage_playing(&self) -> bool {
         let playing = match &self.stage {
             Stage::Desktop(d) => d.in_play(),
@@ -1089,7 +1149,7 @@ impl Session {
         }
         // Set by every frame of a playing mode, so there before a pause.
         let mut frame = match &self.last_shown {
-            Some(f) => f.clone(),
+            Some(f) => (**f).clone(),
             None => Frame::new(),
         };
         let mut ctx = piney_desktop::anm::Ctx::new(piney_desktop::view::View::default());
@@ -1350,6 +1410,7 @@ impl Session {
                         Request::LoadGame | Request::ConvGame => {
                             // The options kept across the parts win over
                             // the loaded save's.
+                            #[cfg(feature = "window")]
                             if let Some(s) = self.settings.filter(|_| self.settings_path.is_some()) {
                                 s.apply(t.demo.save_mut());
                             }
@@ -1450,8 +1511,8 @@ impl Session {
         // block, the church's nave).
         let mut frame = frame;
         if let Some(k) = self.leaving {
-            let held = self.shown.get_or_insert_with(|| frame.clone());
-            frame = held.clone();
+            let held = self.shown.get_or_insert_with(|| std::rc::Rc::new(frame.clone()));
+            frame = (**held).clone();
             let mut ctx = piney_desktop::anm::Ctx::new(piney_desktop::view::View::default());
             piney_desktop::fade::draw_on(
                 &mut ctx,
@@ -1472,22 +1533,44 @@ impl Session {
                 }
             }
         } else if matches!(self.stage, Stage::Area(_)) {
-            self.shown = Some(frame.clone());
+            if self.returns_frames && !(self.load_disp.is_some() && self.at_load) {
+                // Kept when the caller hands it back (the load's picture
+                // is not drawn over it this frame).
+                self.keep = Some((true, false));
+                self.shown = None;
+            } else {
+                let _prof = piney_data::prof::scope(piney_data::prof::FRAME_CLONE);
+                self.shown = Some(std::rc::Rc::new(frame.clone()));
+            }
         } else {
             self.shown = None;
         }
         // ccLoadDispTh (priority 17) over the new scene, from the load.
+        let mut drawn_over = false;
         if let Some(ld) = self.load_disp.as_mut()
             && self.at_load
         {
             if ld.frame(self.load_started) {
+                drawn_over = true;
                 ld.draw(&mut frame);
             } else {
                 self.load_disp = None;
             }
         }
         self.keep_settings();
-        self.last_shown = self.stage_playing().then(|| frame.clone());
+        if self.returns_frames && self.stage_playing() {
+            let shown = self.keep.is_some_and(|k| k.0);
+            self.keep = Some((shown, true));
+            self.last_shown = None;
+        } else {
+            let _prof = piney_data::prof::scope(piney_data::prof::FRAME_CLONE);
+            // The same picture as `shown` unless the load's was drawn over
+            // it: one copy for both.
+            self.last_shown = self.stage_playing().then(|| match &self.shown {
+                Some(s) if !drawn_over && self.leaving.is_none() && matches!(self.stage, Stage::Area(_)) => s.clone(),
+                _ => std::rc::Rc::new(frame.clone()),
+            });
+        }
         frame
     }
 }
@@ -1505,6 +1588,8 @@ impl Mode for Session {
     /// A frame, and what the game raised in it told to whoever listens
     /// (nothing collected when no one does).
     fn step(&mut self, pad: &Pad) -> Frame {
+        // Only this frame, if it gets to the end, is kept when handed back.
+        self.keep = None;
         let listening = self.listeners.listen();
         let frame = self.frame(pad);
         let raised = listening.finish();
@@ -1803,7 +1888,7 @@ mod tests {
             eprintln!("{disc}.iso not present; skipped");
             return None;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         Some(Session::new(iso, archive, scripts, card, false).unwrap())
     }
@@ -3699,7 +3784,7 @@ mod tests {
             eprintln!("infection.iso not present; skipped");
             return None;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
         let scene = piney_world::area::Scene::log_in(&mut state.save);
@@ -3902,7 +3987,7 @@ mod tests {
         if !iso.exists() {
             return;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
         let scene = piney_world::area::Scene::log_in(&mut state.save);
@@ -5802,7 +5887,7 @@ mod tests {
         let every: u64 = std::env::var("PINEY_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
         let Some((mut s, mut f)) = story_to_field(0) else { return };
         let iso = crate::check_image("infection");
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
         let mut log = Vec::new();
@@ -5885,7 +5970,7 @@ mod tests {
                 Some((it.next()?.trim().to_string(), it.next()?.trim().parse().ok()?, it.next()?.trim().to_string()))
             })
             .collect();
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
         let scene = piney_world::area::Scene::log_in(&mut state.save);
@@ -6345,7 +6430,7 @@ mod tests {
         if !iso.exists() {
             return;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut s = super::area15::start(&iso, &archive, Some(27));
         let mut pad = Pad::default();
@@ -6479,7 +6564,7 @@ mod tests {
             }
             let gs = gs.get_or_insert_with(|| {
                 let iso = crate::check_image("infection");
-                let mut disc = Iso::open(&iso).unwrap();
+                let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
                 let data = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
                 piney_gs::Gs::headless(piney_gs::Assets::new(Mode::archive(s).unwrap_or(data))).unwrap()
             });
@@ -6595,7 +6680,7 @@ mod tests {
                 Some((it.next()?.trim().to_string(), it.next()?.trim().parse().ok()?, it.next()?.trim().to_string()))
             })
             .collect();
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
         let scene = piney_world::area::Scene::log_in(&mut state.save);
@@ -6682,7 +6767,7 @@ mod tests {
         }
         let until = std::env::var("PINEY_UNTIL").unwrap_or_else(|_| "player_skill".into());
         let more = std::env::var("PINEY_MORE").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let (mut state, vm) = crate::world::new_game_events(&mut disc).unwrap();
         let scene = piney_world::area::Scene::log_in(&mut state.save);
@@ -6787,7 +6872,7 @@ mod tests {
         if !iso.exists() {
             return;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut state = crate::world::new_game_state(&mut disc).unwrap();
         let wm = crate::area::story_world_man(&mut disc, 33, false).unwrap();
@@ -6855,7 +6940,7 @@ mod tests {
         if !iso.exists() {
             return;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut state = crate::world::new_game_state(&mut disc).unwrap();
         let wm = crate::area::story_world_man(&mut disc, 33, false).unwrap();
@@ -7251,7 +7336,7 @@ mod tests {
         let walk: u64 = std::env::var("PINEY_WALK").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
         let Some((mut s, _)) = story_4_first_room() else { return };
         let iso = crate::check_image("infection");
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
         let mut pad = Pad::default();
@@ -7561,7 +7646,7 @@ mod tests {
         let Ok(dir) = std::env::var("PINEY_SHOTS") else { return };
         let Some(mut s) = story_session(4) else { return };
         let iso = crate::check_image("infection");
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap();
         let marks: Vec<(String, u64, String)> = std::env::var("PINEY_MARKS")
@@ -7975,7 +8060,7 @@ mod tests {
         if !iso.exists() {
             return None;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         let mut start = crate::start::build(&iso, n).unwrap();
         start.vm.trace = Some(Vec::new());
@@ -8441,7 +8526,7 @@ mod area15 {
             eprintln!("infection.iso not present; skipped");
             return None;
         }
-        let mut disc = Iso::open(&iso).unwrap();
+        let mut disc = piney_data::iso::Iso::open(&iso).unwrap();
         let archive = Arc::new(Archive::new(disc.read_path("DATA/DATA.BIN").unwrap()).unwrap());
         Some((iso, archive))
     }

@@ -7,55 +7,90 @@
 //! at 4:3. Modes: `game` (power-on), `desktop`, `world[:N]`, `field:N[/...]`,
 //! `dungeon:N`, `story:N`, `test-card[:FILE]`, `loose:PATH`.
 #![forbid(unsafe_code)]
+// Without the window, the runner's own helpers (the test card, the start
+// modes, the DVD speed setting) have no caller.
+#![cfg_attr(not(feature = "window"), allow(dead_code))]
 
 mod area;
+#[cfg(feature = "window")]
 mod catch_up;
+#[cfg(feature = "window")]
 mod console;
 mod desktop;
 mod dvd;
 mod ev_host;
 mod field_host;
+#[cfg(feature = "window")]
 mod fullscreen;
 mod fx;
 mod gameover;
+#[cfg(feature = "window")]
 mod launcher;
 mod loaddisp;
+#[cfg(feature = "window")]
 mod logging;
+#[cfg(feature = "window")]
 mod loose;
 mod mode;
 mod movie;
+#[cfg(feature = "window")]
 mod padlog;
 mod piros;
+#[cfg(feature = "window")]
 mod quit;
 mod session;
+#[cfg(feature = "window")]
 pub mod settings;
 mod start;
 mod story;
 mod stream;
 mod toppage;
+#[cfg(feature = "window")]
 mod webp;
 mod world;
 
+#[cfg(any(test, feature = "window"))]
 use std::path::PathBuf;
+#[cfg(feature = "window")]
 use std::process::ExitCode;
+#[cfg(feature = "window")]
 use std::sync::Arc;
+#[cfg(feature = "window")]
 use std::time::Instant;
 
+#[cfg(feature = "window")]
 use piney_audio::Audio;
+#[cfg(feature = "window")]
 use piney_data::archive::Archive;
 use piney_data::iso::Iso;
+#[cfg(feature = "window")]
 use piney_gs::{Assets, Gs, Pcrtc, Presenter};
+#[cfg(feature = "window")]
 use piney_input::{Buttons, Pad, Raw};
+#[cfg(feature = "window")]
 use winit::application::ApplicationHandler;
+#[cfg(feature = "window")]
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+#[cfg(feature = "window")]
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
+#[cfg(feature = "window")]
 use winit::keyboard::{KeyCode, PhysicalKey};
+#[cfg(feature = "window")]
 use winit::window::{Window, WindowId};
 
-use crate::mode::{Event, Mode, TestCard};
+#[cfg(feature = "window")]
+use crate::mode::TestCard;
+#[cfg(feature = "window")]
 use crate::settings::{Key, Settings, Value};
 
+#[cfg(feature = "window")]
 pub use launcher::{BUILD, version};
+
+/// The game as another runner steps it (the Vita's `vita-step`, which has
+/// no window): [`Session`] from power-on, one [`Mode::step`] a game frame,
+/// its [`Event`]s taken after each.
+pub use mode::{Event, Mode};
+pub use session::Session;
 
 /// A disc as the game opens it: its data files, never its boot executable
 /// ([`Iso::without_executable`]).
@@ -78,11 +113,14 @@ pub(crate) fn check_image(disc: &str) -> PathBuf {
 }
 
 /// NTSC vertical blanks a second.
+#[cfg(feature = "window")]
 const VBLANK_HZ: f64 = 59.94;
 /// Game frames caught up at most per redraw, so a stall does not run the
 /// game fast afterwards.
+#[cfg(feature = "window")]
 const MAX_CATCH_UP: u32 = 4;
 
+#[cfg(feature = "window")]
 struct Display {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -93,6 +131,7 @@ struct Display {
 /// The window's own console commands, after the mode's in `help`: a command,
 /// two spaces or more, what it does. The settings' follow
 /// ([`settings::console_help`]).
+#[cfg(feature = "window")]
 const APP_HELP: &str = "\
 story N  the game again at event N's start
 version  the build this game was made from (give it with a bug report)
@@ -103,10 +142,12 @@ pad_log [FILE|stop]  write this run since power-on (pads, console commands, the 
 settings  every setting as this run has it (the file's, a flag's or the console's); the console's changes last for the run";
 
 /// The window's console commands with the settings' live ones.
+#[cfg(feature = "window")]
 fn window_help() -> String {
     [APP_HELP, &settings::console_help()].join("\n")
 }
 
+#[cfg(feature = "window")]
 struct App {
     mode: Box<dyn Mode>,
     /// `ccSystem::SetDisplayOffset`'s last (x, y): Adjust Screen's place
@@ -182,6 +223,7 @@ struct App {
     launching: bool,
 }
 
+#[cfg(feature = "window")]
 impl App {
     /// A console line: `story N` restarts the game at a story start here;
     /// the rest go to the mode.
@@ -385,6 +427,7 @@ impl App {
     }
 }
 
+#[cfg(feature = "window")]
 impl App {
     /// The game's journal (piney-events' `recent.jsonl` in the port's
     /// folder, which the launcher's Recent tab reads) on a mode that
@@ -719,6 +762,7 @@ impl App {
     }
 }
 
+#[cfg(feature = "window")]
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.win.is_some() {
@@ -885,6 +929,7 @@ impl ApplicationHandler for App {
 
 /// This process's memory as Linux counts it (`/proc/self/status`: resident,
 /// of which anonymous, and the peak); None elsewhere.
+#[cfg(feature = "window")]
 fn process_memory() -> Option<String> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let mb = |key: &str| -> Option<f64> {
@@ -901,18 +946,21 @@ fn process_memory() -> Option<String> {
 
 /// The surface's present mode: the display's refresh waited for, or not
 /// (the driver's choice of each).
+#[cfg(feature = "window")]
 fn present_mode(vsync: bool) -> wgpu::PresentMode {
     if vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
 }
 
 /// A pad as a pad log line carries it for [`padlog::read`]: `bytes LX LY
 /// RX RY buttons HEX`.
+#[cfg(feature = "window")]
 fn pad_bytes(raw: &Raw) -> String {
     format!("bytes {} {} {} {} buttons {:04x}", raw.lx, raw.ly, raw.rx, raw.ry, raw.buttons.bits())
 }
 
 /// What a mode asked for: sound to the audio, the rest (mode changes,
 /// movies) printed until those parts exist.
+#[cfg(feature = "window")]
 fn handle(events: Vec<Event>, audio: Option<&Audio>) {
     for e in events {
         match e {
@@ -1030,6 +1078,7 @@ fn handle(events: Vec<Event>, audio: Option<&Audio>) {
 /// One `--press` item: frames `from..=to` hold `buttons`, or push a stick
 /// fully (x, y; 128 centred), or on frame `from` call a mode's test hook.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(feature = "window")]
 struct Press {
     from: u32,
     to: u32,
@@ -1039,12 +1088,14 @@ struct Press {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(feature = "window")]
 enum Stick {
     Left,
     Right,
 }
 
 /// The test hooks `--press F:NAME` can call (`Mode::hook`).
+#[cfg(feature = "window")]
 const HOOKS: [&str; 2] = ["gateout", "gofield"];
 
 /// `F:BUTTON,...` or `F-G:BUTTON,...` to presses: BUTTON is a button name,
@@ -1052,6 +1103,7 @@ const HOOKS: [&str; 2] = ["gateout", "gofield"];
 /// a test hook (`gateout`, `gofield`).
 /// The console's font: the game's own bitmap fonts with `xasc00`'s
 /// palette; None (no console text) when they cannot be read.
+#[cfg(feature = "window")]
 fn console_fonts(iso: &std::path::Path, archive: &Archive) -> Option<piney_desktop::kanji::Fonts> {
     let volume = crate::open_disc(iso).ok()?.volume().ok()?;
     piney_desktop::assets::read_fonts(volume, archive).map_err(|e| tracing::warn!("the console's font: {e}")).ok()
@@ -1059,6 +1111,7 @@ fn console_fonts(iso: &std::path::Path, archive: &Archive) -> Option<piney_deskt
 
 /// `dst` made a copy of the directory `src` (a memory card's: one level
 /// of save directories and their files).
+#[cfg(feature = "window")]
 fn copy_card(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     if dst.exists() {
         std::fs::remove_dir_all(dst)?;
@@ -1076,6 +1129,7 @@ fn copy_card(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()
     Ok(())
 }
 
+#[cfg(feature = "window")]
 fn parse_presses(s: &str) -> Result<Vec<Press>, String> {
     s.split(',')
         .filter(|p| !p.is_empty())
@@ -1111,6 +1165,7 @@ fn parse_presses(s: &str) -> Result<Vec<Press>, String> {
 
 /// How the game runs, from the command line.
 #[derive(Clone)]
+#[cfg(feature = "window")]
 struct Options {
     iso: PathBuf,
     /// Mails delivered and headlines posted by hand before the desktop.
@@ -1130,6 +1185,7 @@ struct Options {
 }
 
 /// The disc a mode's events ask the game to start on (the launcher's).
+#[cfg(feature = "window")]
 fn boot_request(events: &[Event]) -> Option<PathBuf> {
     events.iter().find_map(|e| match e {
         Event::Boot(p) => Some(p.clone()),
@@ -1138,12 +1194,14 @@ fn boot_request(events: &[Event]) -> Option<PathBuf> {
 }
 
 /// A game started on `o.iso`: its archive, volume and mode.
+#[cfg(feature = "window")]
 struct Booted {
     archive: Arc<Archive>,
     volume: piney_data::volume::Volume,
     mode: Box<dyn Mode>,
 }
 
+#[cfg(feature = "window")]
 fn boot(o: &Options) -> Result<Booted, String> {
     let mut disc = crate::open_disc(&o.iso).map_err(|e| e.to_string())?;
     let volume = piney_data::volume::of_disc(&mut disc).map_err(|e| e.to_string())?;
@@ -1155,6 +1213,7 @@ fn boot(o: &Options) -> Result<Booted, String> {
 }
 
 /// The sound for the disc at `path`, or None (said why).
+#[cfg(feature = "window")]
 fn open_audio(path: &std::path::Path) -> Option<Audio> {
     match Audio::open(path) {
         Ok(a) => {
@@ -1170,6 +1229,7 @@ fn open_audio(path: &std::path::Path) -> Option<Audio> {
     }
 }
 
+#[cfg(feature = "window")]
 fn make_mode(name: &str, assets: &mut Assets, o: &Options) -> Result<Box<dyn Mode>, String> {
     let (kind, arg) = name.split_once(':').unwrap_or((name, ""));
     match kind {
@@ -1294,6 +1354,7 @@ fn make_mode(name: &str, assets: &mut Assets, o: &Options) -> Result<Box<dyn Mod
 /// PCSX2's `.hack` saves (a `.ps2` card image, a folder card, one
 /// exported save directory or a slot file, a later part's taken as
 /// `volume`'s) onto the card directory `dst`.
+#[cfg(feature = "window")]
 fn import_saves(
     src: &std::path::Path,
     dst: &std::path::Path,
@@ -1307,10 +1368,12 @@ fn import_saves(
 }
 
 /// A pad log's first lines: the build, then the gamepads.
+#[cfg(feature = "window")]
 fn log_header(pads: &piney_controls::Pads) -> String {
     format!("{}\n{}", launcher::version(), pads.describe())
 }
 
+#[cfg(feature = "window")]
 pub fn run(args: impl IntoIterator<Item = String>) -> ExitCode {
     logging::init();
     println!("{}", launcher::version());

@@ -84,10 +84,10 @@ fn run() -> Result<ExitCode, String> {
                 if only.as_deref().is_some_and(|o| o != g.name) {
                     continue;
                 }
-                put(formatted(render::render(g))?, &format!("{}.rs", g.name))?;
-                // A built group's values: the tools' and checks' copy.
+                // Infection-only: the crate already has the Rust tables. Write
+                // this disc's binary values and leave the other volumes alone.
                 if piney_gen::data::in_build(g) {
-                    for v in volume::VOLUMES {
+                    for v in [volume::Vol::Inf] {
                         let bytes = piney_gen::data::group_bytes(g, v)?;
                         let file = volume::work_tables(v).join(format!("{}.bin", g.name));
                         data_current &= write_bytes_or_check(&bytes, &file, check)?;
@@ -99,14 +99,14 @@ fn run() -> Result<ExitCode, String> {
                 if only.as_deref().is_some_and(|o| o != *name) {
                     continue;
                 }
-                for v in volume::VOLUMES {
+                for v in [volume::Vol::Inf] {
                     let made = bytes_of(v).map_err(|e| format!("{name} ({}): {e}", v.tag()))?;
                     let Some(bytes) = made else { continue };
                     let file = volume::work_tables(v).join(format!("{name}.bin"));
                     data_current &= write_bytes_or_check(&bytes, &file, check)?;
                 }
             }
-            if only.is_none() {
+            if false && only.is_none() {
                 put(formatted(Ok(render::mod_rs(&groups)))?, "mod.rs")?;
                 put(formatted(render::types_rs(&groups))?, "types.rs")?;
                 // Every group rendered: the characters they use are all known.

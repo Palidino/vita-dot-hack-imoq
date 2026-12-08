@@ -11,6 +11,8 @@ piney-data.workspace = true
 piney-events.workspace = true
 piney-draw.workspace = true
 piney-input.workspace = true
+# The GPU renderer's model geometry (`convert::mmat`), without wgpu.
+piney-gs = { path = "../piney-gs", default-features = false }
 glam.workspace = true
 
 [features]

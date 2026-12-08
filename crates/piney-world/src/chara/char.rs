@@ -279,9 +279,10 @@ impl Char {
     /// Its feet (`OBJ_t0 l foot`, `OBJ_t0 r foot`) in the world as it
     /// stands posed now: where `ccEffPawSmoke` puts a running step's dust.
     pub fn feet(&self) -> Option<[V4; 2]> {
-        let worlds = self.body.worlds(&self.play, self.root());
+        // Each foot's of the body's worlds, along its own parents only.
+        let root = self.root();
         let foot = |name: &str| {
-            let t = worlds.get(&self.body.node(name)?)?.w_axis;
+            let t = self.body.world_of(&self.play, root, self.body.node(name)?)?.w_axis;
             Some([t.x.to_bits(), t.y.to_bits(), t.z.to_bits(), ONE])
         };
         Some([foot("OBJ_t0 l foot")?, foot("OBJ_t0 r foot")?])

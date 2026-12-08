@@ -2547,6 +2547,7 @@ impl World {
 
     /// The tasks' frame.
     fn frame(&mut self, pad: &Pad, ctx: &mut Ctx, drawn: bool, fades: &mut dyn crate::grunty::race::RaceHost) {
+        let _prof = piney_data::prof::scope(piney_data::prof::WORLD_FRAME);
         let awake = !self.asleep;
         let ctrl_done = std::mem::take(&mut self.ctrl_done);
         let cpad = CamPad::from_pad(pad);

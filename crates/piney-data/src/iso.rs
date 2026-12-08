@@ -4,7 +4,7 @@
 // A disc or file reader: its data may be any length and any bytes.
 #![deny(clippy::cast_possible_truncation, clippy::unwrap_used, clippy::expect_used)]
 
-use std::fs::File;
+use crate::disc_file::DiscFile as File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -179,6 +179,16 @@ impl Iso {
             }
         }
         Ok(out)
+    }
+
+    /// Byte offset and size of a file in a disc image, without reading it.
+    /// The Vita build uses this so `DATA/DATA.BIN` is not one 136,665,088-byte allocation.
+    pub fn span(&mut self, path: &str) -> Result<(u64, u64)> {
+        let entry = self.find(path)?;
+        if entry.dir {
+            return Err(Error::Format(format!("{path} is a directory")));
+        }
+        Ok((u64::from(entry.lba) * SECTOR, u64::from(entry.size)))
     }
 
     /// A path such as `DATA/DATA.BIN`, compared without case.

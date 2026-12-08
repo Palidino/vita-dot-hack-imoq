@@ -390,6 +390,7 @@ impl Manager {
 
 /// `ccEffectElementManager::Main` (gcmn 0x004e8da0).
 pub fn manager_main(ctrl: &mut EffectCtrl, cx: &mut Cx) {
+    let _prof = piney_data::prof::scope(piney_data::prof::EFFECTS);
     for i in 0..SLOTS {
         let Some(e) = cx.spells.elements.slots[i].take() else { continue };
         if e.deleted() {

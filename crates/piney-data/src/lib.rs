@@ -8,13 +8,16 @@
 //! executables' tables are generated into the build by `piney-gen`.
 // A library reports through its caller, never on stdout.
 #![deny(clippy::print_stdout)]
-#![forbid(unsafe_code)]
+// No unsafe code, but for the Vita's 64-bit disc reads (`disc_file`).
+#![cfg_attr(not(target_os = "vita"), forbid(unsafe_code))]
+#![cfg_attr(target_os = "vita", deny(unsafe_code))]
 
 pub mod anim;
 pub mod archive;
 pub mod area;
 pub mod ccs;
 pub mod classes;
+pub mod disc_file;
 pub mod dungeon;
 pub mod exe;
 pub mod field;
@@ -25,6 +28,7 @@ pub mod light;
 pub mod model;
 pub mod pack;
 pub mod ps2card;
+pub mod prof;
 pub mod pss;
 pub mod save;
 pub mod scene;

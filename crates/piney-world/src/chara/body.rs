@@ -230,6 +230,11 @@ impl Body {
         play.worlds(&self.file, root, &self.nodes)
     }
 
+    /// One node's of [`Body::worlds`] ([`Play::world_of`]).
+    pub fn world_of(&self, play: &Play, root: Mat4, node: u32) -> Option<Mat4> {
+        play.world_of(&self.file, root, &self.nodes, node)
+    }
+
     /// `ccAnm::Draw` of the body posed by `play` under `root`, at
     /// transparency `alpha`, on layer `layer`: each of the anm's objects
     /// with a model ([`Play::instances`]; an attached one in place of its
@@ -300,9 +305,20 @@ impl Body {
         fog: crate::draw::Fogging,
         arms: f32,
     ) {
+        let _prof = piney_data::prof::scope(piney_data::prof::BODY_DRAW);
         let mut posed = self.nodes.clone();
         posed.extend(self.model_clumps.iter().flat_map(|(_, n)| n.iter().copied()));
-        let worlds = play.worlds(&self.file, root, &posed);
+        // Only drawn: the cheap product where exactness is not asked for.
+        let mul = piney_desktop::draw_mul();
+        let tracks = {
+            let _p = piney_data::prof::scope(piney_data::prof::TRACKS);
+            play.drawn_tracks(&self.file)
+        };
+        let instances = {
+            let _p = piney_data::prof::scope(piney_data::prof::INSTANCES);
+            play.instances_from(&self.file, root, mul, &tracks)
+        };
+        let worlds = play.worlds_from(&self.file, root, &posed, &instances, mul, &tracks);
         let mats =
             |nodes: &[u32]| -> Vec<Mat4> { nodes.iter().map(|o| worlds.get(o).copied().unwrap_or(root)).collect() };
         let node_mats = mats(&self.nodes);
@@ -313,7 +329,6 @@ impl Body {
             (crate::draw::Fogging::None, Some(d)) => crate::draw::Fogging::Depth(d),
             (f, _) => f,
         };
-        let instances = play.instances(&self.file, root);
         // A model hung on a node is the clump's ccObj's: the last entry
         // naming the node (`ccAnm::SetAnm`); the others are the anm's own.
         let hung = |k: usize| {
@@ -360,6 +375,7 @@ impl Body {
             };
             // ChangeTex is the body's clump's: attached models keep theirs.
             let swaps: &[(u32, u32)] = if k.is_some() { &[] } else { &self.tex_swaps };
+            let _p = piney_data::prof::scope(piney_data::prof::MODEL_DRAW);
             draw::model_blended(layers, layer, to_screen, &d, None, fog, swaps, self.blend);
         }
         // The shadow models: the instances', and each attached model's own

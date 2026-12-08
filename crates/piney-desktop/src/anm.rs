@@ -624,7 +624,24 @@ where
     I: IntoIterator<Item = Light>,
     I::IntoIter: Clone,
 {
-    let regs = light_regs(volume, lights, ambient, &vu0::of_mat4(world));
+    let lights = lights.into_iter();
+    let world = vu0::of_mat4(world);
+    let regs = if crate::EXACT_DRAW_MATRICES.load(std::sync::atomic::Ordering::Relaxed) {
+        light_regs(volume, lights, ambient, &world)
+    } else {
+        let native = piney_data::light::light_regs_native(lights.clone(), ambient, &world);
+        // PINEY_CHECK_LIGHTS=1: the native lights against the exact ones.
+        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *CHECK.get_or_init(|| std::env::var_os("PINEY_CHECK_LIGHTS").is_some()) {
+            let exact = light_regs(volume, lights, ambient, &world);
+            let flat = |r: &piney_data::light::Regs| {
+                r.dirs.iter().chain(&r.colours).chain([&r.ambient]).flatten().map(|&x| f32::from_bits(x)).collect::<Vec<_>>()
+            };
+            let off = flat(&native).iter().zip(flat(&exact)).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(off < 1e-3, "native lights {:?} against exact {:?}", native, exact);
+        }
+        native
+    };
     let f = |v: [u32; 3]| v.map(f32::from_bits);
     Lights { dirs: regs.dirs.map(f), colours: regs.colours.map(f), ambient: f(regs.ambient) }
 }
