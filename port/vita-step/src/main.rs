@@ -38,7 +38,8 @@ fn main() {
     let mut pad = Pad::default();
     let mut shown = false;
     loop {
-        if present::start_pressed() {
+        pad.read(&present::poll());
+        if pad.direct.intersects(piney_input::Buttons::START) {
             present::quit();
         }
         let frame = demo.step(&pad);

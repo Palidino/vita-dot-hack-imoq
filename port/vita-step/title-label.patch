@@ -1,0 +1,161 @@
+diff --git a/crates/piney-demo/src/opening.rs b/crates/piney-demo/src/opening.rs
+index 40109d2..fc50703 100644
+--- a/crates/piney-demo/src/opening.rs
++++ b/crates/piney-demo/src/opening.rs
+@@ -195,6 +195,9 @@ pub struct Opening {
+     pub a_ico_d: [Anm; 5],
+     pub a_app: [Anm; 5],
+     pub a_app_d: [Anm; 5],
++    /// The resting label under the selected item. The select animation
++    /// pulses the glow and fades the word with it; this copy stays sharp.
++    pub a_label: [Anm; 5],
+     pub a_win: Anm,
+     pub a_back: [Anm; 4],
+     pub a_boot: Option<Anm>,
+@@ -244,6 +247,7 @@ pub struct Opening {
+ const ICO_LABELS: [&str; 5] = ["ico0", "ico1", "ico2", "ico3", "ico4"];
+ const ICO_D_LABELS: [&str; 5] = ["icod0", "icod1", "icod2", "icod3", "icod4"];
+ const APP_LABELS: [&str; 5] = ["app0", "app1", "app2", "app3", "app4"];
++const LABEL_LABELS: [&str; 5] = ["label0", "label1", "label2", "label3", "label4"];
+ const APP_D_LABELS: [&str; 5] = ["appd0", "appd1", "appd2", "appd3", "appd4"];
+ const BACK_LABELS: [&str; 4] = ["back0", "back1", "back2", "back3"];
+ 
+@@ -340,6 +344,7 @@ impl Opening {
+             a_ico_d: anms(ICO_D_LABELS),
+             a_app: anms(APP_LABELS),
+             a_app_d: anms(APP_D_LABELS),
++            a_label: anms(LABEL_LABELS),
+             a_win: Anm::labelled("win"),
+             a_back: anms(BACK_LABELS),
+             a_boot: None,
+@@ -584,11 +589,14 @@ impl Opening {
+         self.a_back[3].set(&file, self.back[3]);
+         for i in 0..n {
+             place(&mut self.a_app[i], Vec3::ZERO, None);
+-            let name = if self.nut_cur_no == i as i32 { self.menu_sel[i] } else { self.menu[i] };
++            let selected = self.nut_cur_no == i as i32;
++            let name = if selected { self.menu_sel[i] } else { self.menu[i] };
+             set(&mut self.a_app[i], &file, name);
++            set(&mut self.a_label[i], &file, if selected { self.menu[i] } else { None });
+         }
+         if self.paro_flg {
+             set(&mut self.a_app[n - 1], &file, self.menu[n - 1]);
++            set(&mut self.a_label[n - 1], &file, None);
+         }
+         for (i, &dam) in dam.iter().enumerate().take(n) {
+             set(&mut self.a_ico_d[i], &file, self.ico_d[i]);
+@@ -705,6 +713,7 @@ impl Opening {
+         for (i, on) in calls {
+             let name = if on { self.menu_sel[i] } else { self.menu[i] };
+             set(&mut self.a_app[i], &file, name);
++            set(&mut self.a_label[i], &file, if on { self.menu[i] } else { None });
+         }
+     }
+ 
+@@ -713,6 +722,7 @@ impl Opening {
+         let file = self.file.clone();
+         self.main_act = act::NEW_GAME;
+         self.a_app[0].set(&file, names::NEW_GAME_DECIDE);
++        set(&mut self.a_label[0], &file, None);
+     }
+ 
+     /// `PlayNewGame` (0x00406bf0): leaves once the screen-out has ended.
+@@ -730,8 +740,14 @@ impl Opening {
+         let file = self.file.clone();
+         self.main_act = act::PARODY;
+         match self.now_vol {
+-            1 => self.a_app[3].set(&file, names::PARODY_DECIDE),
+-            2..=4 => self.a_app[4].set(&file, names::later::PARODY_DECIDE),
++            1 => {
++                self.a_app[3].set(&file, names::PARODY_DECIDE);
++                set(&mut self.a_label[3], &file, None);
++            }
++            2..=4 => {
++                self.a_app[4].set(&file, names::later::PARODY_DECIDE);
++                set(&mut self.a_label[4], &file, None);
++            }
+             _ => {}
+         }
+     }
+@@ -771,6 +787,7 @@ impl Opening {
+         self.a_win.set(&file, self.window);
+         for i in 0..n {
+             set(&mut self.a_app[i], &file, self.menu[i]);
++            set(&mut self.a_label[i], &file, None);
+         }
+         self.a_back[0].set(&file, self.back[0]);
+         self.a_back[3].set(&file, self.back[3]);
+@@ -1038,6 +1055,7 @@ impl Opening {
+         }
+         for i in 0..3 {
+             fwd(&mut self.a_app[i]);
++            fwd(&mut self.a_label[i]);
+         }
+         for i in 0..3 {
+             fwd(&mut self.a_ico[i]);
+@@ -1048,6 +1066,7 @@ impl Opening {
+         for i in 3..n {
+             fwd(&mut self.a_ico[i]);
+             fwd(&mut self.a_app[i]);
++            fwd(&mut self.a_label[i]);
+         }
+         match self.main_act {
+             act::SET_NEW_GAME | act::NEW_GAME | act::PARODY => self.ne_sw = fwd(&mut self.a_back[3]),
+@@ -1176,6 +1195,9 @@ impl Opening {
+             self.a_ico[p].localtp = self.transp_ico;
+             self.a_app[p].localtp = self.transp;
+         }
++        for i in 0..5 {
++            self.a_label[i].localtp = self.a_app[i].localtp;
++        }
+     }
+ 
+     /// `AllDraw` (0x004059d0): backdrop, items, icons, then the screen-out
+@@ -1186,6 +1208,7 @@ impl Opening {
+             draw_anm(ctx, f, &self.a_back[i]);
+         }
+         for i in 0..3 {
++            draw_anm(ctx, f, &self.a_label[i]);
+             draw_anm(ctx, f, &self.a_app[i]);
+         }
+         for i in 0..3 {
+@@ -1193,6 +1216,7 @@ impl Opening {
+         }
+         for i in 3..self.items() {
+             draw_anm(ctx, f, &self.a_ico[i]);
++            draw_anm(ctx, f, &self.a_label[i]);
+             draw_anm(ctx, f, &self.a_app[i]);
+         }
+         let (back3, win) = match self.main_act {
+diff --git a/crates/piney-demo/tests/demo.rs b/crates/piney-demo/tests/demo.rs
+index 7db4acc..bfb49d1 100644
+--- a/crates/piney-demo/tests/demo.rs
++++ b/crates/piney-demo/tests/demo.rs
+@@ -288,6 +288,27 @@ fn no_card_asks_and_goes_on() {
+     assert!(r.requests.iter().any(|(_, q)| matches!(q, Request::Movie { .. })));
+ }
+ 
++#[test]
++fn selected_label_stays_under_the_glow() {
++    let Some(mut r) = Run::new(Config { first_boot: false, ..Config::default() }) else { return };
++    r.until(20, |d| d.phase() == Phase::Title);
++    let mut frame = Frame::new();
++    for _ in 0..180 {
++        frame = r.step(Buttons::NONE);
++    }
++    let file = r.d.file();
++    let names: Vec<_> = frame
++        .cmds
++        .iter()
++        .filter_map(|c| match c {
++            Cmd::Model(m) => file.ccs.object_name(m.model),
++            _ => None,
++        })
++        .collect();
++    assert!(names.iter().any(|n| n.contains("men_1")), "{names:?}");
++    assert!(names.iter().any(|n| n.contains("lig_")), "{names:?}");
++}
++
+ #[test]
+ fn soft_reset_skips_the_logos() {
+     let Some(mut r) = Run::new(Config { first_boot: false, ..Config::default() }) else { return };

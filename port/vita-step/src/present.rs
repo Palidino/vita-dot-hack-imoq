@@ -5,7 +5,6 @@ use std::ffi::c_void;
 
 const SCREEN_W: i32 = 960;
 const SCREEN_H: i32 = 544;
-const START: u32 = 0x8;
 
 unsafe extern "C" {
     fn vglInitExtended(pool: i32, w: i32, h: i32, ram: i32, msaa: i32) -> u8;
@@ -71,13 +70,64 @@ pub fn init() {
     }
 }
 
-pub fn start_pressed() -> bool {
+/// Vita `SceCtrlData` buttons, then the sticks. The game's button bits are
+/// the PS2 layout, so each Vita bit is mapped across.
+pub fn poll() -> piney_input::Raw {
     let mut raw = [0u8; 64];
+    raw[12] = 128;
+    raw[13] = 128;
+    raw[14] = 128;
+    raw[15] = 128;
     unsafe {
         sceCtrlPeekBufferPositive(0, raw.as_mut_ptr(), 1);
     }
-    let buttons = u32::from_le_bytes(raw[8..12].try_into().unwrap());
-    buttons & START != 0
+    let vita = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+    let mut buttons = 0u32;
+    if vita & 0x0001 != 0 {
+        buttons |= 0x0100;
+    }
+    if vita & 0x0008 != 0 {
+        buttons |= 0x0800;
+    }
+    if vita & 0x0010 != 0 {
+        buttons |= 0x1000;
+    }
+    if vita & 0x0020 != 0 {
+        buttons |= 0x2000;
+    }
+    if vita & 0x0040 != 0 {
+        buttons |= 0x4000;
+    }
+    if vita & 0x0080 != 0 {
+        buttons |= 0x8000;
+    }
+    if vita & 0x0100 != 0 {
+        buttons |= 0x0004;
+    }
+    if vita & 0x0200 != 0 {
+        buttons |= 0x0008;
+    }
+    if vita & 0x1000 != 0 {
+        buttons |= 0x0010;
+    }
+    if vita & 0x2000 != 0 {
+        buttons |= 0x0020;
+    }
+    if vita & 0x4000 != 0 {
+        buttons |= 0x0040;
+    }
+    if vita & 0x8000 != 0 {
+        buttons |= 0x0080;
+    }
+    piney_input::Raw {
+        buttons: piney_input::Buttons(buttons),
+        analog: true,
+        lx: raw[12],
+        ly: raw[13],
+        rx: raw[14],
+        ry: raw[15],
+        pressure: None,
+    }
 }
 
 pub fn quit() -> ! {
