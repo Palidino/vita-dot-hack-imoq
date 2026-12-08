@@ -274,6 +274,7 @@ fn main() {
     // step need not make them.
     skip_undrawn();
     present::init();
+    present::splash();
     let (mut session, archive) = match boot(Path::new(DISC)) {
         Ok(s) => s,
         Err(e) => {

@@ -18,6 +18,32 @@ unsafe extern "C" {
     fn scePowerSetBusClockFrequency(mhz: i32) -> i32;
     fn scePowerSetGpuClockFrequency(mhz: i32) -> i32;
     fn scePowerSetGpuXbarClockFrequency(mhz: i32) -> i32;
+    fn glViewport(x: i32, y: i32, w: i32, h: i32);
+    fn glDisable(cap: u32);
+    fn glEnable(cap: u32);
+    fn glMatrixMode(mode: u32);
+    fn glLoadIdentity();
+    fn glGenTextures(n: i32, ids: *mut u32);
+    fn glDeleteTextures(n: i32, ids: *const u32);
+    fn glBindTexture(target: u32, id: u32);
+    fn glTexParameteri(target: u32, pname: u32, param: i32);
+    fn glTexEnvi(target: u32, pname: u32, param: i32);
+    fn glTexImage2D(
+        target: u32,
+        level: i32,
+        internal: i32,
+        w: i32,
+        h: i32,
+        border: i32,
+        format: u32,
+        ty: u32,
+        data: *const core::ffi::c_void,
+    );
+    fn glEnableClientState(array: u32);
+    fn glDisableClientState(array: u32);
+    fn glVertexPointer(size: i32, ty: u32, stride: i32, ptr: *const core::ffi::c_void);
+    fn glTexCoordPointer(size: i32, ty: u32, stride: i32, ptr: *const core::ffi::c_void);
+    fn glDrawArrays(mode: u32, first: i32, count: i32);
 }
 
 const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
@@ -33,6 +59,74 @@ pub fn init() {
         scePowerSetGpuClockFrequency(222);
         scePowerSetGpuXbarClockFrequency(166);
         vglInitExtended(0x80_0000, SCREEN_W, SCREEN_H, 0x800_0000, 0);
+    }
+}
+
+/// Where the splash is: `sce_sys/pic0.png` as raw RGB, packed by build.sh.
+const SPLASH: &str = "app0:splash.rgb";
+
+/// The splash ([`SPLASH`]) over the whole screen, shown until the game's
+/// first frame replaces it: the boot (the disc's index, the shaders) takes
+/// seconds. Nothing when the file is missing or the wrong size.
+pub fn splash() {
+    let Ok(rgb) = std::fs::read(SPLASH) else { return };
+    if rgb.len() != (SCREEN_W * SCREEN_H * 3) as usize {
+        return;
+    }
+    const GL_TEXTURE_2D: u32 = 0x0DE1;
+    const GL_RGB: u32 = 0x1907;
+    const GL_UNSIGNED_BYTE: u32 = 0x1401;
+    const GL_FLOAT: u32 = 0x1406;
+    const GL_LINEAR: i32 = 0x2601;
+    const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+    const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+    const GL_TEXTURE_ENV: u32 = 0x2300;
+    const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
+    const GL_REPLACE: i32 = 0x1E01;
+    const GL_VERTEX_ARRAY: u32 = 0x8074;
+    const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
+    const GL_TRIANGLE_STRIP: u32 = 0x0005;
+    const GL_PROJECTION: u32 = 0x1701;
+    const GL_MODELVIEW: u32 = 0x1700;
+    const GL_DEPTH_TEST: u32 = 0x0B71;
+    const GL_SCISSOR_TEST: u32 = 0x0C11;
+    const GL_BLEND: u32 = 0x0BE2;
+    const GL_ALPHA_TEST: u32 = 0x0BC0;
+    // Clip-space corners; the texture's first row is the picture's top.
+    let pos: [f32; 8] = [-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0];
+    let uv: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    // SAFETY: GL calls on the current context; the pointers outlive the
+    // draw (glTexImage2D copies the texels).
+    unsafe {
+        let mut tex = 0u32;
+        glGenTextures(1, &mut tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB as i32, SCREEN_W, SCREEN_H, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.as_ptr().cast());
+        glViewport(0, 0, SCREEN_W, SCREEN_H);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        for cap in [GL_DEPTH_TEST, GL_SCISSOR_TEST, GL_BLEND, GL_ALPHA_TEST] {
+            glDisable(cap);
+        }
+        glClearColor(1.0, 1.0, 1.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glVertexPointer(2, GL_FLOAT, 0, pos.as_ptr().cast());
+        glTexCoordPointer(2, GL_FLOAT, 0, uv.as_ptr().cast());
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDisable(GL_TEXTURE_2D);
+        vglSwapBuffers(0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glDeleteTextures(1, &tex);
     }
 }
 
