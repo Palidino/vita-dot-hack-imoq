@@ -12,6 +12,10 @@ piney-desktop.workspace = true
 piney-input.workspace = true
 piney-draw.workspace = true
 piney-game = { path = "../piney-game", default-features = false }
+# The game's sound, rendered by vita-step's own thread into sceAudio.
+piney-audio = { path = "../piney-audio", default-features = false }
+# Movies: their pictures shown from the decoder's planes.
+piney-mpeg.workspace = true
 # bench.rs times a Mat4 product.
 glam.workspace = true
 
@@ -31,6 +35,10 @@ name = "bench"
 
 [[example]]
 name = "gl_probe"
+required-features = ["osmesa"]
+
+[[example]]
+name = "movie_gl_probe"
 required-features = ["osmesa"]
 
 [[example]]

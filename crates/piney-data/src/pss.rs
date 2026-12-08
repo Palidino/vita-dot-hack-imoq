@@ -265,6 +265,52 @@ pub fn demux(bytes: &[u8]) -> Result<Pss> {
     Ok(Pss { video, video_pts, audio, audio_pts, counts })
 }
 
+/// [`demux`] of a file read whole, in its own buffer: each video payload
+/// moves down to follow the last (the stream is never ahead of the file),
+/// the audio is copied out, and the buffer is cut to the video. The file
+/// and a copy of its streams are never held at once: `OPENING.PSS` peaks
+/// at 77 + 18 MB, not 77 + 77 MB, which the Vita's heap had no room for
+/// beside the sound's banks.
+pub fn demux_owned(mut bytes: Vec<u8>) -> Result<Pss> {
+    let packets = packets(&bytes)?;
+    let audio_len: usize = packets.iter().filter(|p| matches!(p.stream, Stream::Audio { channel: 0, .. })).map(|p| p.len).sum();
+    let mut raw_audio = Vec::with_capacity(audio_len);
+    let mut audio_kind = None;
+    let (mut video_pts, mut audio_pts) = (None, None);
+    let mut counts = [0usize; 3];
+    let mut w = 0usize;
+    for p in packets {
+        match p.stream {
+            Stream::Video(0) => {
+                counts[0] += 1;
+                video_pts = video_pts.or(p.pts);
+                bytes.copy_within(p.offset..p.offset + p.len, w);
+                w += p.len;
+            }
+            Stream::Audio { kind, channel: 0 } => {
+                counts[1] += 1;
+                if audio_kind.is_some_and(|k| k != kind) {
+                    return format_err("PSS: audio changes kind");
+                }
+                audio_kind = Some(kind);
+                audio_pts = audio_pts.or(p.pts);
+                raw_audio.extend_from_slice(&bytes[p.offset..p.offset + p.len]);
+            }
+            _ => counts[2] += 1,
+        }
+    }
+    if w == 0 {
+        return format_err("PSS: no video stream");
+    }
+    bytes.truncate(w);
+    bytes.shrink_to_fit();
+    let audio = match audio_kind {
+        Some(kind) => Some(Audio::parse(kind, raw_audio)?),
+        None => None,
+    };
+    Ok(Pss { video: bytes, video_pts, audio, audio_pts, counts })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +351,7 @@ mod tests {
         f.extend(pes(0xe0, None, &[7]));
         f.extend_from_slice(&[0, 0, 1, END, 0, 0, 0, 0]);
         let d = demux(&f).unwrap();
+        assert_eq!(demux_owned(f.clone()).unwrap(), d);
         assert_eq!(d.video, [0, 0, 1, 0xb3, 9, 7]);
         assert_eq!(d.video_pts, Some(3600));
         assert_eq!(d.audio_pts, Some(3000));

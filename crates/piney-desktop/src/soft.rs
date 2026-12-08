@@ -273,6 +273,7 @@ fn upload_image(u: &Upload) -> Image {
                 UploadFormat::Psmct32 => {
                     return u.pixels.get(4 * i..4 * i + 4).and_then(|t| t.try_into().ok()).unwrap_or([0; 4]);
                 }
+                UploadFormat::Yuv420 => return u.yuv420_texel(i),
             };
             u.clut.get(idx as usize).map_or([0; 4], |c| c.0)
         })

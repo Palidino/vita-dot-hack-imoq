@@ -7336,6 +7336,7 @@ name = "vita-step"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "piney-audio",
  "piney-build",
  "piney-data",
  "piney-desktop",
@@ -7343,6 +7344,7 @@ dependencies = [
  "piney-game",
  "piney-gs",
  "piney-input",
+ "piney-mpeg",
 ]
 
 [[package]]

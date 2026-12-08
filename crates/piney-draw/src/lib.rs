@@ -393,6 +393,46 @@ pub enum UploadFormat {
     /// units (0x80 = 1.0) - and no palette (the IPU's output, which the
     /// movie player uploads).
     Psmct32,
+    /// A movie picture before the IPU's colour conversion: the decoder's
+    /// YCbCr 4:2:0 planes one after the other - Y (`width` x `height`),
+    /// then Cb and Cr (each `(width + 1) / 2` x `(height + 1) / 2`) - each
+    /// texel the PSMCT32 one [`ipu_rgba`] gives ([`Upload::yuv420_texel`]).
+    /// Only made for a runner that converts on its own GPU
+    /// (`piney_mpeg::movie::PLANES`).
+    Yuv420,
+}
+
+/// The IPU's colour space conversion (the CSC command) of one sample: Y, Cb,
+/// Cr to R, G, B, A (A 0x80, GS units). libmpeg sends CSC with OFM 0
+/// (RGBA32) and DTE 0 (`_doCSC`, INF SLUS_202.67:0x00116010), and SETTH with
+/// both thresholds 0, so every alpha is 0x80. The conversion is the EE User's
+/// Manual's integer one (BT.601, studio range, coefficients in 1/128, a final
+/// rounding halving, `>>` flooring) as PCSX2's `yuv2rgb_reference` has it
+/// (`docs/formats/pss.md`).
+#[inline]
+pub fn ipu_rgba(y: u8, cb: u8, cr: u8) -> [u8; 4] {
+    let lum = (0x95 * (i32::from(y) - 16).max(0)) >> 6;
+    let cr = i32::from(cr) - 128;
+    let cb = i32::from(cb) - 128;
+    let rcr = (0xcc * cr) >> 6;
+    let gcr = (-0x68 * cr) >> 6;
+    let gcb = (-0x32 * cb) >> 6;
+    let bcb = (0x102 * cb) >> 6;
+    let c = |v: i32| ((v + 1) >> 1).clamp(0, 255) as u8;
+    [c(lum + rcr), c(lum + gcr + gcb), c(lum + bcb), 0x80]
+}
+
+impl Upload {
+    /// Texel `i` (row-major) of a [`UploadFormat::Yuv420`] upload as the
+    /// IPU converts it; each 2 x 2 square shares one Cb and one Cr.
+    pub fn yuv420_texel(&self, i: usize) -> [u8; 4] {
+        let (w, h) = (usize::from(self.width), usize::from(self.height));
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let (x, y) = (i % w.max(1), i / w.max(1));
+        let c = (y / 2) * cw + x / 2;
+        let at = |o: usize| self.pixels.get(o).copied().unwrap_or(0);
+        ipu_rgba(at(i), at(w * h + c), at(w * h + cw * ch + c))
+    }
 }
 
 // Primitives -----------------------------------------------------------------

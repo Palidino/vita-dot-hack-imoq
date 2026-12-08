@@ -72,9 +72,33 @@ impl MovieAudio {
     }
 }
 
+/// Set by a runner that decodes movies on a thread of their own (vita-step,
+/// which pins it to a core): each movie's worker calls it first. Unset,
+/// pictures decode on the caller's thread as it asks for them.
+pub static WORKER_SETUP: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// A movie file being read ahead of its playing, by a runner that knows it
+/// comes next (vita-step reads the opening while the logos play: read
+/// whole, it took the card 6 to 13 s). [`Movie::open`] of that path takes
+/// it, waiting for the read if it has not finished, instead of reading it.
+#[allow(clippy::type_complexity)]
+pub static READ_AHEAD: std::sync::Mutex<Option<(String, std::thread::JoinHandle<Option<Vec<u8>>>)>> =
+    std::sync::Mutex::new(None);
+
+/// The worker's nanoseconds decoding, and its pictures.
+pub static DECODE_TIMES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Where the pictures come from.
+enum Source {
+    Here(Decoder),
+    /// A worker decoding ahead ([`WORKER_SETUP`]): its pictures, and the
+    /// count it made once it has reached the end (`u32::MAX` before).
+    Worker { rx: std::sync::mpsc::Receiver<Result<Picture>>, made: std::sync::Arc<std::sync::atomic::AtomicU32> },
+}
+
 /// A PSS movie, decoded as it is played.
 pub struct Movie {
-    decoder: Decoder,
+    decoder: Source,
     sequence: Sequence,
     ahead: VecDeque<Picture>,
     ended: bool,
@@ -86,12 +110,29 @@ impl Movie {
     /// Open the movie at `path` on the disc (`PSS/OPENING.PSS`; see
     /// [`disc_path`] for the game's own names).
     pub fn open(iso: &mut Iso, path: &str) -> Result<Movie> {
-        Movie::from_pss(&iso.read_path(path)?)
+        let ahead = {
+            let mut r = READ_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match r.take() {
+                Some((p, h)) if p == path => Some(h),
+                other => {
+                    *r = other;
+                    None
+                }
+            }
+        };
+        let bytes = match ahead.and_then(|h| h.join().ok().flatten()) {
+            Some(b) => b,
+            None => iso.read_path(path)?,
+        };
+        Movie::from_demuxed(pss::demux_owned(bytes)?)
     }
 
     /// A movie from the bytes of a PSS file.
     pub fn from_pss(bytes: &[u8]) -> Result<Movie> {
-        let d = pss::demux(bytes)?;
+        Movie::from_demuxed(pss::demux(bytes)?)
+    }
+
+    fn from_demuxed(d: pss::Pss) -> Result<Movie> {
         let audio = match &d.audio {
             Some(a) if a.kind == 0xa0 => Some(MovieAudio {
                 rate: a.header.rate as u32,
@@ -104,6 +145,10 @@ impl Movie {
         };
         let mut decoder = Decoder::new(d.video);
         let sequence = decoder.read_sequence()?.clone();
+        let decoder = match WORKER_SETUP.get() {
+            Some(&setup) => worker(decoder, setup)?,
+            None => Source::Here(decoder),
+        };
         Ok(Movie { decoder, sequence, ahead: VecDeque::new(), ended: false, shown: 0, audio })
     }
 
@@ -130,7 +175,14 @@ impl Movie {
     /// Pictures the decoder has produced, in display order (the game's
     /// `frameCount` + 1).
     pub fn frames_decoded(&self) -> u32 {
-        self.decoder.output()
+        match &self.decoder {
+            Source::Here(d) => d.output(),
+            // What the decoder here would have made by now: [`AHEAD`]
+            // beyond those shown, up to the movie's end.
+            Source::Worker { made, .. } => {
+                (self.shown + AHEAD as u32).min(made.load(std::sync::atomic::Ordering::Acquire))
+            }
+        }
     }
 
     /// Pictures handed out by [`Movie::next_picture`] / [`Movie::next_frame`].
@@ -142,19 +194,27 @@ impl Movie {
     /// decoder, which runs [`AHEAD`] pictures ahead of the display, has
     /// produced the picture with index [`SKIP_FRAME_COUNT`].
     pub fn skippable(&self) -> bool {
-        self.decoder.output() > SKIP_FRAME_COUNT
+        self.frames_decoded() > SKIP_FRAME_COUNT
     }
 
     /// The next picture to show, in display order; None once the movie
     /// has ended.
     pub fn next_picture(&mut self) -> Result<Option<Picture>> {
-        while !self.ended && self.ahead.len() <= AHEAD {
-            match self.decoder.next_picture()? {
-                Some(p) => self.ahead.push_back(p),
-                None => self.ended = true,
+        let p = match &mut self.decoder {
+            Source::Here(d) => {
+                while !self.ended && self.ahead.len() <= AHEAD {
+                    match d.next_picture()? {
+                        Some(p) => self.ahead.push_back(p),
+                        None => self.ended = true,
+                    }
+                }
+                self.ahead.pop_front()
             }
-        }
-        let p = self.ahead.pop_front();
+            Source::Worker { rx, .. } => match rx.recv() {
+                Ok(p) => Some(p?),
+                Err(_) => None,
+            },
+        };
         self.shown += p.is_some() as u32;
         Ok(p)
     }
@@ -175,6 +235,46 @@ impl Movie {
     }
 }
 
+/// `decoder` on a thread of its own, [`AHEAD`] pictures ahead of the one
+/// asked for; it stops at the end, on an error, or once the movie is
+/// dropped.
+fn worker(mut decoder: Decoder, setup: fn()) -> Result<Source> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let (tx, rx) = std::sync::mpsc::sync_channel(AHEAD);
+    let made = std::sync::Arc::new(AtomicU32::new(u32::MAX));
+    let m = made.clone();
+    std::thread::Builder::new()
+        .name("movie".into())
+        .stack_size(1 << 20)
+        .spawn(move || {
+            setup();
+            loop {
+                let t = std::time::Instant::now();
+                let next = decoder.next_picture();
+                DECODE_TIMES[0].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                DECODE_TIMES[1].fetch_add(1, Ordering::Relaxed);
+                match next {
+                    Ok(Some(p)) => {
+                        if tx.send(Ok(p)).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {
+                        m.store(decoder.output(), Ordering::Release);
+                        return;
+                    }
+                    Err(e) => {
+                        m.store(decoder.output(), Ordering::Release);
+                        let _ = tx.send(Err(e));
+                        return;
+                    }
+                }
+            }
+        })
+        .map_err(|e| Error::Format(format!("movie thread: {e}")))?;
+    Ok(Source::Worker { rx, made })
+}
+
 /// One picture as the game draws it (`setImageTag`, demo.prg 0x0040a940):
 /// the IPU's RGBA32 image uploaded (PSMCT32), and one SPRITE over the whole
 /// screen - TME, FST, no ABE; TEX0 DECAL with TCC 0; TEX1 bilinear
@@ -183,8 +283,22 @@ impl Movie {
 /// (`ccDecodeMpeg`'s `SetScreenMode(640, 448, 2)`). The game's
 /// CLAMP register is left as it was (REPEAT over a 1024 x 1024 texture
 /// whose rest is whatever VRAM holds); the edge texels are clamped here.
+/// Whether [`draw`] hands over the decoder's planes ([`UploadFormat::Yuv420`])
+/// instead of the IPU's RGBA: for a runner that converts on its GPU
+/// (vita-step). The picture shown is the same.
+pub static PLANES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn draw(picture: &Picture) -> Frame {
     let (w, h) = (picture.width as u16, picture.height as u16);
+    let (format, pixels) = if PLANES.load(std::sync::atomic::Ordering::Relaxed) {
+        let mut p = Vec::with_capacity(picture.y.len() + picture.cb.len() + picture.cr.len());
+        p.extend_from_slice(&picture.y);
+        p.extend_from_slice(&picture.cb);
+        p.extend_from_slice(&picture.cr);
+        (UploadFormat::Yuv420, p)
+    } else {
+        (UploadFormat::Psmct32, picture.to_rgba())
+    };
     let mut f = Frame::new();
     f.clear = Rgba::BLACK;
     f.field_mode = true;
@@ -192,8 +306,8 @@ pub fn draw(picture: &Picture) -> Frame {
         id: UPLOAD_ID,
         width: w,
         height: h,
-        format: UploadFormat::Psmct32,
-        pixels: picture.to_rgba(),
+        format,
+        pixels,
         clut: Vec::new(),
     });
     let state = DrawState {

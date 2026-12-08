@@ -38,6 +38,14 @@ pub struct Reverb {
     pub volume: (i16, i16),
 }
 
+/// The taps of [`FIR`] that are not 0: the even ones and the centre.
+const TAPS: [usize; 21] = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 19, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38];
+
+/// `h` through [`FIR`]: the zero taps skipped (the same sum).
+fn fir_sum(h: &[i32; 39]) -> i32 {
+    TAPS.iter().map(|&k| h[k].wrapping_mul(FIR[k])).fold(0i32, i32::wrapping_add)
+}
+
 fn sat(v: i32) -> i32 {
     v.clamp(-0x8000, 0x7fff)
 }
@@ -61,7 +69,18 @@ impl Reverb {
 
     fn at(&self, reg: usize, back: isize) -> usize {
         let n = self.buf.len() as isize;
-        ((self.cur as isize + self.r[reg] as isize * 4 + back).rem_euclid(n)) as usize
+        let a = self.cur as isize + self.r[reg] as isize * 4 + back;
+        // One wrap either way covers the hall's offsets; a division is a
+        // library call on the Vita's CPU (no divide instruction).
+        if (0..n).contains(&a) {
+            a as usize
+        } else if (n..2 * n).contains(&a) {
+            (a - n) as usize
+        } else if (-n..0).contains(&a) {
+            (a + n) as usize
+        } else {
+            a.rem_euclid(n) as usize
+        }
     }
 
     fn rd(&self, reg: usize, back: isize) -> i32 {
@@ -126,7 +145,10 @@ impl Reverb {
             l = sat(mul(l, r[vol]) + dl);
             rr = sat(mul(rr, r[vol]) + dr);
         }
-        self.cur = (self.cur + 1) % self.buf.len();
+        self.cur += 1;
+        if self.cur == self.buf.len() {
+            self.cur = 0;
+        }
         (l, rr)
     }
 
@@ -139,7 +161,7 @@ impl Reverb {
         }
         self.phase = !self.phase;
         let wet = if self.phase {
-            let fir = |h: &[i32; 39]| sat(h.iter().zip(FIR).map(|(&x, c)| x * c).sum::<i32>() >> 15);
+            let fir = |h: &[i32; 39]| sat(fir_sum(h) >> 15);
             let (lin, rin) = (fir(&self.inp[0]), fir(&self.inp[1]));
             let (l, r) = self.step(lin, rin);
             [l, r]
@@ -151,7 +173,7 @@ impl Reverb {
             self.out[c].copy_within(1.., 0);
             self.out[c][38] = wet[c];
             // Zeros between the 24 kHz samples halve the gain: taps count double.
-            o[c] = sat(self.out[c].iter().zip(FIR).map(|(&x, k)| x * k).sum::<i32>() >> 14);
+            o[c] = sat(fir_sum(&self.out[c]) >> 14);
         }
         (mul(o[0], self.volume.0 as u16), mul(o[1], self.volume.1 as u16))
     }

@@ -516,6 +516,10 @@ pub struct Audio {
     /// The loop id a boss keeps from `ccSeOn3DLoop` (Magus's grow,
     /// `ccBoss03` +0x5271c), -1 for none ([`Audio::kept_loop_on`]).
     kept_loop: std::sync::atomic::AtomicI32,
+    /// Game-side calls waiting for the mixer: [`Audio::render`] lets them
+    /// have it before it locks for its next piece, so a render thread that
+    /// renders in pieces back to back cannot keep the game waiting.
+    wanting: std::sync::atomic::AtomicU32,
 }
 
 impl Audio {
@@ -534,6 +538,7 @@ impl Audio {
             output: None,
             silent_reason: None,
             kept_loop: std::sync::atomic::AtomicI32::new(-1),
+            wanting: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -572,7 +577,11 @@ impl Audio {
     }
 
     fn engine(&self) -> Locked<'_> {
-        Locked(lock(&self.mixer))
+        use std::sync::atomic::Ordering;
+        self.wanting.fetch_add(1, Ordering::AcqRel);
+        let m = lock(&self.mixer);
+        self.wanting.fetch_sub(1, Ordering::AcqRel);
+        Locked(m)
     }
 
     /// The game's sound held still for one of the port's own screens (the
@@ -937,11 +946,20 @@ impl Audio {
         let path = self.iso.as_ref().ok_or_else(|| Error::NotFound("the disc image".into()))?;
         let mut disc = Iso::open(path)?;
         let entry = disc.find("VOICE/BGM.BIN")?;
-        let raw = disc.read_at(&entry, t.ofs as u64, t.size as usize)?;
-        if raw.len() != t.size as usize {
-            return Err(Error::NotFound(format!("BGM.BIN track {track} runs past the file")));
+        // Read a piece at a time: the track is never held twice.
+        const PIECE: usize = 1 << 20;
+        let size = t.size as usize;
+        let mut pcm = Vec::with_capacity(size / 2);
+        let mut at = 0usize;
+        while at < size {
+            let n = PIECE.min(size - at);
+            let raw = disc.read_at(&entry, t.ofs as u64 + at as u64, n)?;
+            if raw.len() != n {
+                return Err(Error::NotFound(format!("BGM.BIN track {track} runs past the file")));
+            }
+            pcm.extend(raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)));
+            at += n;
         }
-        let pcm = raw.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
         let mut e = self.engine();
         let vol = ((0x7fff * e.driver.bgm_vol) >> 8) as u16;
         e.spu.input_vol = (vol, vol);
@@ -998,6 +1016,11 @@ impl Audio {
     /// Headless rendering: interleaved 48 kHz stereo, as the output plays
     /// it ([`Mixer::render`]).
     pub fn render(&self, out: &mut [i16]) {
+        // A game-side call waiting gets the mixer first (it holds it for
+        // microseconds).
+        while self.wanting.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            std::hint::spin_loop();
+        }
         lock(&self.mixer).render(out);
     }
 

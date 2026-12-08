@@ -959,9 +959,9 @@ fn pad_bytes(raw: &Raw) -> String {
 }
 
 /// What a mode asked for: sound to the audio, the rest (mode changes,
-/// movies) printed until those parts exist.
-#[cfg(feature = "window")]
-fn handle(events: Vec<Event>, audio: Option<&Audio>) {
+/// movies) printed until those parts exist. Public for a runner without
+/// the window (vita-step), which plays the sound itself.
+pub fn handle(events: Vec<Event>, audio: Option<&piney_audio::Audio>) {
     for e in events {
         match e {
             Event::MovieAudio(pcm) => {

@@ -10,18 +10,7 @@
 use crate::decoder::Picture;
 
 /// One sample: Y, Cb, Cr to R, G, B, A (A 0x80, GS units).
-#[inline]
-pub fn ipu_rgba(y: u8, cb: u8, cr: u8) -> [u8; 4] {
-    let lum = (0x95 * (i32::from(y) - 16).max(0)) >> 6;
-    let cr = i32::from(cr) - 128;
-    let cb = i32::from(cb) - 128;
-    let rcr = (0xcc * cr) >> 6;
-    let gcr = (-0x68 * cr) >> 6;
-    let gcb = (-0x32 * cb) >> 6;
-    let bcb = (0x102 * cb) >> 6;
-    let c = |v: i32| ((v + 1) >> 1).clamp(0, 255) as u8;
-    [c(lum + rcr), c(lum + gcr + gcb), c(lum + bcb), 0x80]
-}
+pub use piney_draw::ipu_rgba;
 
 impl Picture {
     /// The picture as the IPU's RGBA32 output: `width` x `height` texels,

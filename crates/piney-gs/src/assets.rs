@@ -160,9 +160,13 @@ pub fn upload_image(u: &Upload) -> Image {
         u.clut.iter().map(|&Rgba([r, g, b, a])| [r, g, b, (u16::from(a) * 2).min(255) as u8]).collect();
     let (w, h) = (u32::from(u.width), u32::from(u.height));
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-    if u.format == UploadFormat::Psmct32 {
+    if matches!(u.format, UploadFormat::Psmct32 | UploadFormat::Yuv420) {
         for i in 0..(w * h) as usize {
-            let t: [u8; 4] = u.pixels.get(4 * i..4 * i + 4).and_then(|t| t.try_into().ok()).unwrap_or([0; 4]);
+            let t: [u8; 4] = if u.format == UploadFormat::Yuv420 {
+                u.yuv420_texel(i)
+            } else {
+                u.pixels.get(4 * i..4 * i + 4).and_then(|t| t.try_into().ok()).unwrap_or([0; 4])
+            };
             rgba.extend_from_slice(&[t[0], t[1], t[2], (u16::from(t[3]) * 2).min(255) as u8]);
         }
         return Image { width: w, height: h, rgba };
@@ -171,7 +175,7 @@ pub fn upload_image(u: &Upload) -> Image {
         let index = match u.format {
             UploadFormat::Psmt8 => u.pixels.get(i).copied().unwrap_or(0),
             UploadFormat::Psmt4 => u.pixels.get(i / 2).map_or(0, |b| if i % 2 == 0 { b & 0xf } else { b >> 4 }),
-            UploadFormat::Psmct32 => unreachable!(),
+            UploadFormat::Psmct32 | UploadFormat::Yuv420 => unreachable!(),
         };
         rgba.extend_from_slice(&palette.get(index as usize).copied().unwrap_or([0; 4]));
     }

@@ -25,9 +25,12 @@ mod aeabi_mem;
 mod bench;
 mod check;
 mod gl_draw;
+mod movie;
 mod present;
 #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
 mod small_alloc;
+#[cfg(target_os = "vita")]
+mod sound;
 
 /// Small blocks off newlib's locked malloc ([`small_alloc`]).
 #[cfg(target_os = "vita")]
@@ -267,14 +270,48 @@ fn skip_undrawn() {
     piney_desktop::EXACT_DRAW_MATRICES.store(false, Relaxed);
 }
 
+/// `path` on the disc read on a thread of its own, for
+/// `piney_mpeg::movie::Movie::open` to take.
+#[cfg(target_os = "vita")]
+fn read_ahead(path: &'static str) {
+    let h = std::thread::Builder::new().name("read-ahead".into()).spawn(move || {
+        let t = std::time::Instant::now();
+        let mut iso = piney_data::iso::Iso::open(DISC).ok()?;
+        let b = iso.read_path(path).ok();
+        println!("vita-step: read {path} ahead in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        b
+    });
+    if let Ok(h) = h {
+        *piney_mpeg::movie::READ_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.into(), h));
+    }
+}
+
 fn main() {
     // SAFETY: before any other thread starts.
     unsafe { std::env::set_var("PINEY_HOME", PINEY_HOME) };
     // gl_draw draws neither shadow packets nor frame-buffer textures: the
     // step need not make them.
     skip_undrawn();
+    #[cfg(target_os = "vita")]
+    sound::on_core_0();
+    // Movies hand over their planes; the GPU converts them (movie.rs).
+    piney_mpeg::movie::PLANES.store(true, std::sync::atomic::Ordering::Relaxed);
+    // And decode on the third core, ahead of the picture shown.
+    #[cfg(target_os = "vita")]
+    let _ = piney_mpeg::movie::WORKER_SETUP.set(sound::on_core_2);
+    // A picture's rows shared with a helper in the mixer's spare time. (One
+    // on the game's core too, below its priority, still made the game's
+    // frames late.)
+    #[cfg(target_os = "vita")]
+    let _ = piney_mpeg::decoder::SLICE_HELPERS.set(&[sound::slice_helper]);
+    // The opening, read while the boot and the logos go on.
+    #[cfg(target_os = "vita")]
+    read_ahead("PSS/OPENING.PSS");
     present::init();
     present::splash();
+    // The sound's banks load on the second core while the game boots.
+    #[cfg(target_os = "vita")]
+    let banks = sound::load(DISC);
     let (mut session, archive) = match boot(Path::new(DISC)) {
         Ok(s) => s,
         Err(e) => {
@@ -286,8 +323,22 @@ fn main() {
     };
     // Each frame is handed back once drawn (no copy kept a frame).
     session.set_returns_frames(true);
+    // The sound: its banks from the disc, rendered on the second core.
+    #[cfg(target_os = "vita")]
+    let sound = {
+        let t = std::time::Instant::now();
+        let s = banks.join().map_err(|_| "the loading thread panicked".to_string()).and_then(|r| r).and_then(sound::Sound::start);
+        match &s {
+            Ok(_) => println!("vita-step: sound on (waited {:.0} ms for the banks after boot)", t.elapsed().as_secs_f64() * 1e3),
+            Err(e) => println!("vita-step: no sound: {e}"),
+        }
+        s.ok()
+    };
+    // Time the game's thread spends handing the mixer its events, a window.
+    let mut sound_main = std::time::Duration::ZERO;
     let mut assets = Assets::new(archive);
     let mut gpu = gl_draw::Renderer::default();
+    let mut movie_gl = movie::MovieGl::default();
     gpu.profile = Path::new(BENCH).exists();
     piney_data::prof::ON.store(gpu.profile, std::sync::atomic::Ordering::Relaxed);
     // Rigid and bone models placed by the GPU's vertex shader when it built.
@@ -336,13 +387,22 @@ fn main() {
                 piney_data::prof::between(&p0, &piney_data::prof::snapshot(), 0.3)
             );
         }
-        for e in session.take_events() {
-            // Sound is not played yet; a movie's or stream's samples are
-            // dropped with the rest.
+        let events = session.take_events();
+        for e in &events {
             if let Event::Boot(p) = e {
                 eprintln!("vita-step: boot request for {} ignored", p.display());
             }
         }
+        // The frame's sound requests, then the driver's frame.
+        let ts = std::time::Instant::now();
+        #[cfg(target_os = "vita")]
+        if let Some(s) = &sound {
+            piney_game::handle(events, Some(&s.audio));
+            s.audio.frame();
+        }
+        #[cfg(not(target_os = "vita"))]
+        drop(events);
+        sound_main += ts.elapsed();
         assets.set_overlay(session.archive());
         assets.trim(KEEP_FILES, KEEP_IMAGES);
         // What the session read this frame (a scene's set-up, mostly), read
@@ -371,31 +431,39 @@ fn main() {
                 }
             }
         }
-        let batch = soft::batch::batch_with(&frame, &mut assets, gpu_models);
-        let t2 = std::time::Instant::now();
-        let tris = batch.verts.len() / 3;
-        let (g0, built0) = (gpu.times, gpu.built());
-        gpu.draw(&batch, if wide && session.in_area() { present::wide_view() } else { view });
-        if t2.elapsed().as_secs_f64() > 0.010 && frame_no > SETTLE_FRAMES && slow_gl < 12 {
-            slow_gl += 1;
-            let (g, built) = (gpu.times, gpu.built());
-            let d = |a: (f64, u32), b: (f64, u32)| format!("{:.1}/{}", (b.0 - a.0) * 1e3, b.1 - a.1);
-            println!(
-                "vita-step: frame {} gl {:.1} ms: upload {} state {} models {} prims {}, {} meshes made {:.1} ms; {} draws {} meshes {} verts",
-                frame_no + 1,
-                t2.elapsed().as_secs_f64() * 1e3,
-                d(g0.upload, g.upload),
-                d(g0.state, g.state),
-                d(g0.models, g.models),
-                d(g0.prims, g.prims),
-                built.1 - built0.1,
-                (built.0 - built0.0) * 1e3,
-                batch.draws.len(),
-                batch.meshes.len(),
-                batch.verts.len()
-            );
+        // A movie's picture goes straight to its shader: no batch.
+        let (t2, tris);
+        if let Some(u) = movie::planes(&frame) {
+            t2 = std::time::Instant::now();
+            movie_gl.draw(u, view);
+            tris = 2;
+        } else {
+            let batch = soft::batch::batch_with(&frame, &mut assets, gpu_models);
+            t2 = std::time::Instant::now();
+            tris = batch.verts.len() / 3;
+            let (g0, built0) = (gpu.times, gpu.built());
+            gpu.draw(&batch, if wide && session.in_area() { present::wide_view() } else { view });
+            if t2.elapsed().as_secs_f64() > 0.010 && frame_no > SETTLE_FRAMES && slow_gl < 12 {
+                slow_gl += 1;
+                let (g, built) = (gpu.times, gpu.built());
+                let d = |a: (f64, u32), b: (f64, u32)| format!("{:.1}/{}", (b.0 - a.0) * 1e3, b.1 - a.1);
+                println!(
+                    "vita-step: frame {} gl {:.1} ms: upload {} state {} models {} prims {}, {} meshes made {:.1} ms; {} draws {} meshes {} verts",
+                    frame_no + 1,
+                    t2.elapsed().as_secs_f64() * 1e3,
+                    d(g0.upload, g.upload),
+                    d(g0.state, g.state),
+                    d(g0.models, g.models),
+                    d(g0.prims, g.prims),
+                    built.1 - built0.1,
+                    (built.0 - built0.0) * 1e3,
+                    batch.draws.len(),
+                    batch.meshes.len(),
+                    batch.verts.len()
+                );
+            }
+            drop(batch);
         }
-        drop(batch);
         let t3 = std::time::Instant::now();
         let load = assets.take_load_time().as_secs_f64();
         let read = assets.take_read();
@@ -462,6 +530,34 @@ fn main() {
                 small_held() >> 20,
                 session.title()
             );
+            #[cfg(target_os = "vita")]
+            if let Some(s) = &sound {
+                let (share, secs) = s.take();
+                println!(
+                    "vita-step: sound: mixer {:.1}% of its core over {secs:.1} s; the game's thread {:.2} ms a frame on its events",
+                    share * 100.0,
+                    sound_main.as_secs_f64() * 1e3 / f64::from(STATS_EVERY)
+                );
+            }
+            sound_main = std::time::Duration::ZERO;
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                let d = &piney_mpeg::movie::DECODE_TIMES;
+                let (ns, n) = (d[0].swap(0, Relaxed), d[1].swap(0, Relaxed));
+                if n > 0 {
+                    let st = &piney_mpeg::decoder::SLICE_TIMES;
+                    let v: Vec<u64> = st.iter().map(|a| a.swap(0, Relaxed)).collect();
+                    let per = |x: u64| x as f64 / 1e6 / v[3].max(1) as f64;
+                    println!(
+                        "vita-step: movie: {n} pictures decoded, {:.1} ms each; split {}: helper start {:.2}, upper {:.1}, waiting for lower {:.1} ms",
+                        ns as f64 / 1e6 / n as f64,
+                        v[3],
+                        per(v[0]),
+                        per(v[1]),
+                        per(v[2])
+                    );
+                }
+            }
             let t = std::mem::take(&mut gpu.times);
             if gpu.profile {
             let n = f64::from(STATS_EVERY);

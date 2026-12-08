@@ -157,6 +157,47 @@ struct Frame {
     decode_index: u32,
 }
 
+/// Some macroblock rows of the picture being decoded: its planes' bytes for
+/// them, written at the offsets the whole picture would have less `base`
+/// (luma) and `cbase` (chroma). Cut a row each, they let threads decode a
+/// picture's rows at once ([`SLICE_HELPERS`]).
+struct Rows<'f> {
+    y: &'f mut [u8],
+    cb: &'f mut [u8],
+    cr: &'f mut [u8],
+    base: usize,
+    cbase: usize,
+}
+
+impl Rows<'_> {
+    /// The whole of `f`.
+    fn whole(f: &mut Frame) -> Rows<'_> {
+        Rows { y: &mut f.y, cb: &mut f.cb, cr: &mut f.cr, base: 0, cbase: 0 }
+    }
+
+    /// `f` cut into its macroblock rows.
+    fn each(f: &mut Frame, g: Geometry) -> Vec<Rows<'_>> {
+        let (ys, cs) = (16 * g.stride, 8 * g.cstride);
+        f.y.chunks_mut(ys)
+            .zip(f.cb.chunks_mut(cs))
+            .zip(f.cr.chunks_mut(cs))
+            .enumerate()
+            .map(|(r, ((y, cb), cr))| Rows { y, cb, cr, base: r * ys, cbase: r * cs })
+            .collect()
+    }
+}
+
+/// Set by a runner with cores to spare: a picture's macroblock rows are
+/// shared out among the decoding thread and a scoped helper for each of
+/// these, which it calls first (its core and priority). Each slice writes
+/// only its own row's macroblocks, so the picture is the same. Unset,
+/// slices decode in turn.
+pub static SLICE_HELPERS: std::sync::OnceLock<&'static [fn()]> = std::sync::OnceLock::new();
+
+/// Nanoseconds a shared picture spent: starting the helpers, the decoding
+/// thread's own rows, then waiting for the helpers; and the pictures.
+pub static SLICE_TIMES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 /// The geometry of the frames: macroblocks across and down, strides.
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -524,6 +565,7 @@ impl Decoder {
             return err("a predicted picture without its reference");
         }
         let ctx = Ctx { seq: &seq, h: &h, g, fwd, bwd };
+        let mut slices = Vec::new();
         while let Some(&at) = self.starts.get(self.next) {
             let code = self.data[at];
             if !(0x01..=0xaf).contains(&code) {
@@ -533,8 +575,75 @@ impl Decoder {
             if row >= g.mb_height {
                 return err(format!("slice row {row} below the picture"));
             }
-            ctx.slice(&mut cur, self.unit(self.next), row)?;
+            slices.push((self.next, row));
             self.next += 1;
+        }
+        let slices: Vec<(&[u8], usize)> = slices.into_iter().map(|(i, row)| (self.unit(i), row)).collect();
+        let run = |rows: &mut Rows, part: &[(&[u8], usize)]| -> Result<()> {
+            for &(unit, row) in part {
+                ctx.slice(rows, unit, row)?;
+            }
+            Ok(())
+        };
+        match SLICE_HELPERS.get() {
+            Some(helpers) if !helpers.is_empty() && g.mb_height >= 2 => {
+                use std::sync::Mutex;
+                use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+                // Each macroblock row its own piece of the picture and its
+                // slices; the threads take rows in turn until none is left.
+                let mut by_row: Vec<Vec<&[u8]>> = vec![Vec::new(); g.mb_height];
+                for &(unit, row) in &slices {
+                    by_row[row].push(unit);
+                }
+                let rows: Vec<Mutex<Rows>> = Rows::each(&mut cur, g).into_iter().map(Mutex::new).collect();
+                let next = AtomicUsize::new(0);
+                let failed: Mutex<Option<Error>> = Mutex::new(None);
+                let work = || {
+                    loop {
+                        let r = next.fetch_add(1, Relaxed);
+                        let Some(piece) = rows.get(r) else { return };
+                        let mut piece = piece.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for &unit in &by_row[r] {
+                            if let Err(e) = ctx.slice(&mut piece, unit, r) {
+                                failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(e);
+                                next.store(rows.len(), Relaxed);
+                                return;
+                            }
+                        }
+                    }
+                };
+                let (t0, t1, t2) = std::thread::scope(|sc| {
+                    let t0 = std::time::Instant::now();
+                    for &setup in *helpers {
+                        let started = std::thread::Builder::new()
+                            .name("slices".into())
+                            .stack_size(256 << 10)
+                            .spawn_scoped(sc, {
+                                let work = &work;
+                                move || {
+                                    setup();
+                                    work();
+                                }
+                            });
+                        if started.is_err() {
+                            break;
+                        }
+                    }
+                    let t1 = std::time::Instant::now();
+                    work();
+                    let t2 = std::time::Instant::now();
+                    // The scope joins the helpers as it ends.
+                    (t0, t1, t2)
+                });
+                for (k, d) in [t1 - t0, t2 - t1, t2.elapsed()].into_iter().enumerate() {
+                    SLICE_TIMES[k].fetch_add(d.as_nanos() as u64, Relaxed);
+                }
+                SLICE_TIMES[3].fetch_add(1, Relaxed);
+                if let Some(e) = failed.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
+                    return Err(e);
+                }
+            }
+            _ => run(&mut Rows::whole(&mut cur), &slices)?,
         }
         self.decoded += 1;
         let out = match kind {
@@ -603,7 +712,7 @@ struct Motion {
 }
 
 impl Ctx<'_> {
-    fn slice(&self, cur: &mut Frame, unit: &[u8], row: usize) -> Result<()> {
+    fn slice(&self, cur: &mut Rows, unit: &[u8], row: usize) -> Result<()> {
         let t = tables();
         let h = self.h;
         let mut b = Bits::new(unit);
@@ -730,15 +839,15 @@ impl Ctx<'_> {
     }
 
     /// Block `i` of macroblock (mx, my): its plane, offset and stride.
-    fn block_at<'f>(&self, cur: &'f mut Frame, mx: usize, my: usize, i: usize) -> (&'f mut [u8], usize, usize) {
+    fn block_at<'f>(&self, cur: &'f mut Rows, mx: usize, my: usize, i: usize) -> (&'f mut [u8], usize, usize) {
         match i {
             0..4 => {
                 let x = mx * 16 + (i & 1) * 8;
                 let y = my * 16 + (i >> 1) * 8;
-                (&mut cur.y, y * self.g.stride + x, self.g.stride)
+                (&mut *cur.y, y * self.g.stride + x - cur.base, self.g.stride)
             }
-            4 => (&mut cur.cb, my * 8 * self.g.cstride + mx * 8, self.g.cstride),
-            _ => (&mut cur.cr, my * 8 * self.g.cstride + mx * 8, self.g.cstride),
+            4 => (&mut *cur.cb, my * 8 * self.g.cstride + mx * 8 - cur.cbase, self.g.cstride),
+            _ => (&mut *cur.cr, my * 8 * self.g.cstride + mx * 8 - cur.cbase, self.g.cstride),
         }
     }
 
@@ -828,7 +937,7 @@ impl Ctx<'_> {
 
     /// The prediction of macroblock `a` from the reference pictures, into
     /// `cur`: forward, backward, or their average (7.6).
-    fn predict(&self, cur: &mut Frame, a: usize, m: Motion) {
+    fn predict(&self, cur: &mut Rows, a: usize, m: Motion) {
         let (mx, my) = (a % self.g.mb_width, a / self.g.mb_width);
         let mut first = true;
         for (s, r) in [self.fwd, self.bwd].into_iter().enumerate() {
@@ -839,11 +948,11 @@ impl Ctx<'_> {
             let Some(r) = r else { continue };
             let [vx, vy] = m.mv[s];
             let g = &self.g;
-            mc(&mut cur.y, &r.y, g.stride, g.lines, mx * 16, my * 16, 16, vx, vy, !first);
+            mc((cur.y, cur.base), &r.y, g.stride, g.lines, mx * 16, my * 16, 16, vx, vy, !first);
             // 4:2:0 chroma vectors: halved, towards zero (7.6.3.7).
             let (cx, cy) = (vx / 2, vy / 2);
-            mc(&mut cur.cb, &r.cb, g.cstride, g.clines, mx * 8, my * 8, 8, cx, cy, !first);
-            mc(&mut cur.cr, &r.cr, g.cstride, g.clines, mx * 8, my * 8, 8, cx, cy, !first);
+            mc((cur.cb, cur.cbase), &r.cb, g.cstride, g.clines, mx * 8, my * 8, 8, cx, cy, !first);
+            mc((cur.cr, cur.cbase), &r.cr, g.cstride, g.clines, mx * 8, my * 8, 8, cx, cy, !first);
             first = false;
         }
     }
@@ -903,8 +1012,50 @@ fn coefficient(b: &mut Bits, table: &Vlc) -> Result<Option<(usize, i32)>> {
 /// `stride` and `lines`). `avg` averages with what `dst` holds (the second
 /// direction of a bidirectional prediction), rounding up.
 #[allow(clippy::too_many_arguments)]
+/// [`mc`] of a block whose reference (and its half-pel neighbours) lies
+/// inside the picture: the same sums a row at a time, over slices.
+fn mc_inside(dst: &mut [u8], src: &[u8], stride: usize, (d0, s0): (usize, usize), size: usize, half: (usize, usize), avg: bool) {
+    #[inline(always)]
+    fn put(d: &mut u8, p: u32, avg: bool) {
+        *d = if avg { ((u32::from(*d) + p + 1) >> 1) as u8 } else { p as u8 };
+    }
+    for j in 0..size {
+        let d = &mut dst[d0 + j * stride..][..size];
+        let a = &src[s0 + j * stride..][..size + half.0];
+        match half {
+            (0, 0) => {
+                if avg {
+                    for (d, &p) in d.iter_mut().zip(&a[..size]) {
+                        put(d, u32::from(p), true);
+                    }
+                } else {
+                    d.copy_from_slice(&a[..size]);
+                }
+            }
+            (1, 0) => {
+                for (i, d) in d.iter_mut().enumerate() {
+                    put(d, (u32::from(a[i]) + u32::from(a[i + 1]) + 1) >> 1, avg);
+                }
+            }
+            (0, 1) => {
+                let b = &src[s0 + (j + 1) * stride..][..size];
+                for (i, d) in d.iter_mut().enumerate() {
+                    put(d, (u32::from(a[i]) + u32::from(b[i]) + 1) >> 1, avg);
+                }
+            }
+            _ => {
+                let b = &src[s0 + (j + 1) * stride..][..size + 1];
+                for (i, d) in d.iter_mut().enumerate() {
+                    let p = u32::from(a[i]) + u32::from(a[i + 1]) + u32::from(b[i]) + u32::from(b[i + 1]);
+                    put(d, (p + 2) >> 2, avg);
+                }
+            }
+        }
+    }
+}
+
 fn mc(
-    dst: &mut [u8],
+    (dst, base): (&mut [u8], usize),
     src: &[u8],
     stride: usize,
     lines: usize,
@@ -919,6 +1070,10 @@ fn mc(
     let sy = y as i32 + (vy >> 1);
     let (hx, hy) = ((vx & 1) as usize, (vy & 1) as usize);
     let inside = sx >= 0 && sy >= 0 && sx as usize + size + hx <= stride && sy as usize + size + hy <= lines;
+    if inside {
+        mc_inside(dst, src, stride, (y * stride + x - base, sy as usize * stride + sx as usize), size, (hx, hy), avg);
+        return;
+    }
     let at = |xx: i32, yy: i32| -> u32 {
         if inside {
             u32::from(src[yy as usize * stride + xx as usize])
@@ -929,7 +1084,7 @@ fn mc(
         }
     };
     for j in 0..size as i32 {
-        let row = (y + j as usize) * stride + x;
+        let row = (y + j as usize) * stride + x - base;
         for i in 0..size as i32 {
             let (px, py) = (sx + i, sy + j);
             let p = match (hx, hy) {
