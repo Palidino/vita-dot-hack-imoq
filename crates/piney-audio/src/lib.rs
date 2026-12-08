@@ -998,7 +998,13 @@ impl Audio {
         let mut e = self.engine();
         e.spu.input_vol = (0x7fff, 0x7fff);
         match &mut e.input {
-            Some(Input::Bgm(s)) if !s.looped => s.pcm.extend(pcm),
+            Some(Input::Bgm(s)) if !s.looped => {
+                // What has played goes: a streamed movie's sound is not
+                // held whole.
+                s.pcm.drain(..s.pos.min(s.pcm.len()));
+                s.pos = 0;
+                s.pcm.extend(pcm);
+            }
             _ => e.input = Some(Input::Bgm(Stream { pcm, pos: 0, looped: false })),
         }
     }

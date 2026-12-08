@@ -235,11 +235,19 @@ impl Geometry {
 }
 
 /// The decoder over a whole video elementary stream.
+/// Where a streaming [`Decoder`] gets more of the stream: the next bytes,
+/// or None at its end.
+pub type Feed = Box<dyn FnMut() -> Result<Option<Vec<u8>>> + Send>;
+
 pub struct Decoder {
     data: Vec<u8>,
     /// The index of the code byte of every start code (`00 00 01 xx`).
     starts: Vec<usize>,
     next: usize,
+    /// A streaming decoder's source, until it has ended; and where the
+    /// start code scan goes on from.
+    feed: Option<Feed>,
+    scan: usize,
     seq: Option<Sequence>,
     /// The older and the newer reference picture.
     past: Option<Frame>,
@@ -251,24 +259,30 @@ pub struct Decoder {
 }
 
 impl Decoder {
+    /// A decoder of the whole stream.
     pub fn new(data: Vec<u8>) -> Decoder {
-        let mut starts = Vec::new();
-        let mut i = 2;
-        while i < data.len() {
-            if data[i] > 1 {
-                i += 3;
-            } else if data[i] == 1 && data[i - 1] == 0 && data[i - 2] == 0 {
-                if i + 1 < data.len() {
-                    starts.push(i + 1);
-                }
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
+        let mut d = Decoder::with(data, None);
+        d.scan_starts();
+        d
+    }
+
+    /// A decoder that reads the stream from `feed` as it goes, holding
+    /// [`Decoder::AHEAD_BYTES`] or so of it: the same pictures as
+    /// [`Decoder::new`] of the whole.
+    pub fn streaming(feed: Feed) -> Decoder {
+        Decoder::with(Vec::new(), Some(feed))
+    }
+
+    /// Stream bytes a streaming decoder keeps past the next unit; every
+    /// picture of the disc's movies is far smaller.
+    pub const AHEAD_BYTES: usize = 2 << 20;
+
+    fn with(data: Vec<u8>, feed: Option<Feed>) -> Decoder {
         Decoder {
             data,
-            starts,
+            starts: Vec::new(),
+            feed,
+            scan: 2,
             next: 0,
             seq: None,
             past: None,
@@ -277,6 +291,57 @@ impl Decoder {
             decoded: 0,
             output: 0,
         }
+    }
+
+    /// Start codes found from `scan` on. Until the stream has ended its
+    /// last byte waits: a code byte there would have no unit yet.
+    fn scan_starts(&mut self) {
+        let data = &self.data;
+        let end = if self.feed.is_some() { data.len().saturating_sub(1) } else { data.len() };
+        let mut i = self.scan;
+        while i < end {
+            if data[i] > 1 {
+                i += 3;
+            } else if data[i] == 1 && data[i - 1] == 0 && data[i - 2] == 0 {
+                if i + 1 < data.len() {
+                    self.starts.push(i + 1);
+                }
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        self.scan = i;
+    }
+
+    /// A streaming decoder's bytes before the next unit let go, and the
+    /// stream read until [`Decoder::AHEAD_BYTES`] lie past it, or to its end.
+    fn fill(&mut self) -> Result<()> {
+        if self.feed.is_none() {
+            return Ok(());
+        }
+        // The next unit's start code (3 bytes before its code byte) moves
+        // to the front, once enough lies before it to be worth the move.
+        let cut = self.starts.get(self.next).map_or(self.data.len(), |&at| at - 3).min(self.scan.saturating_sub(2));
+        if cut >= Self::AHEAD_BYTES / 2 {
+            self.data.drain(..cut);
+            self.starts.drain(..self.next);
+            for at in &mut self.starts {
+                *at -= cut;
+            }
+            self.next = 0;
+            self.scan -= cut;
+        }
+        let from = self.starts.get(self.next).map_or(self.data.len(), |&at| at);
+        while self.data.len() - from.min(self.data.len()) < Self::AHEAD_BYTES {
+            let Some(feed) = self.feed.as_mut() else { break };
+            match feed()? {
+                Some(more) => self.data.extend_from_slice(&more),
+                None => self.feed = None,
+            }
+            self.scan_starts();
+        }
+        Ok(())
     }
 
     /// The sequence header, once one has been read.
@@ -297,6 +362,7 @@ impl Decoder {
     /// Read the headers ahead of the first picture, so [`Decoder::sequence`]
     /// (with its extensions) has them before any picture is decoded.
     pub fn read_sequence(&mut self) -> Result<&Sequence> {
+        self.fill()?;
         while let Some(&at) = self.starts.get(self.next) {
             match self.data[at] {
                 0xb3 | 0xb5 | 0xb2 => self.header_unit(at)?,
@@ -436,6 +502,7 @@ impl Decoder {
     /// stream.
     pub fn next_picture(&mut self) -> Result<Option<Picture>> {
         loop {
+            self.fill()?;
             let Some(&at) = self.starts.get(self.next) else {
                 return Ok(self.flush());
             };
@@ -577,6 +644,9 @@ impl Decoder {
             }
             slices.push((self.next, row));
             self.next += 1;
+        }
+        if self.feed.is_some() && self.next >= self.starts.len() {
+            return err(format!("a picture longer than the {} bytes read ahead", Self::AHEAD_BYTES));
         }
         let slices: Vec<(&[u8], usize)> = slices.into_iter().map(|(i, row)| (self.unit(i), row)).collect();
         let run = |rows: &mut Rows, part: &[(&[u8], usize)]| -> Result<()> {

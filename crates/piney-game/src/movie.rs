@@ -18,6 +18,8 @@ pub struct Playing {
     /// The picture on screen, and the frames it has been up.
     frame: Frame,
     shown: u32,
+    /// Whether its sound is played.
+    audio: bool,
 }
 
 /// How a frame of a movie went.
@@ -29,13 +31,28 @@ pub enum Played {
 
 impl Playing {
     pub fn open(iso: &Path, path: &str, audio: bool, events: &mut Vec<Event>) -> Result<Playing, String> {
-        let mut disc = crate::open_disc(iso).map_err(|e| format!("{}: {e}", iso.display()))?;
-        let mut movie = Movie::open(&mut disc, path).map_err(|e| format!("{path}: {e}"))?;
+        let disc = crate::open_disc(iso).map_err(|e| format!("{}: {e}", iso.display()))?;
+        let mut movie = Movie::stream(disc, path).map_err(|e| format!("{path}: {e}"))?;
         let first = movie.next_frame().map_err(|e| format!("{path}: {e}"))?.unwrap_or_else(Frame::new);
-        if let Some(a) = movie.take_audio().filter(|_| audio) {
+        let a = movie.take_audio();
+        let audio = audio && a.is_some();
+        if let Some(a) = a.filter(|_| audio) {
             events.push(Event::MovieAudio(a.samples));
         }
-        Ok(Playing { movie, frame: first, shown: 0 })
+        Ok(Playing { movie, frame: first, shown: 0, audio })
+    }
+
+    /// The sound read from the disc since the last call, queued after
+    /// what plays ([`Event::StreamPcm`]): the movie streams.
+    pub fn more_audio(&mut self, events: &mut Vec<Event>) {
+        if !self.audio {
+            return;
+        }
+        match self.movie.more_audio() {
+            Ok(pcm) if !pcm.is_empty() => events.push(Event::StreamPcm(pcm)),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("movie sound: {e}"),
+        }
     }
 
     /// A frame, OK and cancel as the save assigns them.

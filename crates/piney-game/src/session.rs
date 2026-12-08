@@ -1390,6 +1390,7 @@ impl Session {
                 }
                 // `ccDecodeMpeg` holds the title's task until the movie ends.
                 if let Some(p) = &mut t.movie {
+                    p.more_audio(&mut self.events);
                     match p.step(pad, t.demo.save()) {
                         Played::Showing(frame) => break 'title frame,
                         Played::Ended => {}

@@ -1,6 +1,9 @@
 //! The opening movie's cost a picture on a PC: decoding, the IPU's colour
 //! conversion and the frame drawn, timed apart.
 //!
+//! `STREAM=1` reads it as the game does, a piece at a time (`Movie::stream`);
+//! the pictures and sound should hash the same.
+//!
 //! cargo run -p vita-step --example movie_probe --release -- DISC.iso [PICTURES] [FILE]
 
 use std::time::{Duration, Instant};
@@ -18,7 +21,13 @@ fn main() {
     }
     let mut iso = piney_data::iso::Iso::open(&disc).expect("disc");
     let t = Instant::now();
-    let mut movie = piney_mpeg::movie::Movie::open(&mut iso, &file).expect("movie");
+    let stream = std::env::var_os("STREAM").is_some();
+    let mut movie = if stream {
+        piney_mpeg::movie::Movie::stream(iso, &file).expect("movie")
+    } else {
+        piney_mpeg::movie::Movie::open(&mut iso, &file).expect("movie")
+    };
+    let mut sound: Vec<i16> = movie.take_audio().map(|a| a.samples).unwrap_or_default();
     println!("open {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
     let (mut dec, mut csc, mut draw) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
     let mut got = 0;
@@ -28,6 +37,7 @@ fn main() {
     for _ in 0..n {
         let t = Instant::now();
         let Some(p) = movie.next_picture().expect("decode") else { break };
+        sound.extend(movie.more_audio().expect("sound"));
         dec += t.elapsed();
         std::hash::Hash::hash(&(&p.y, &p.cb, &p.cr), &mut digest);
         std::hash::Hash::hash(&(movie.frames_decoded(), movie.skippable()), &mut digest);
@@ -56,4 +66,7 @@ fn main() {
     println!("content: rows {}..={} columns {}..={}", extent.0, extent.1, extent.2, extent.3);
     let ms = |d: Duration| d.as_secs_f64() * 1e3 / got as f64;
     println!("{got} pictures: decode {:.2} ms, csc {:.2} ms, draw (csc + frame) {:.2} ms a picture; pictures {:016x}", ms(dec), ms(csc), ms(draw), std::hash::Hasher::finish(&digest));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&sound, &mut h);
+    println!("sound: {} samples, {:016x}", sound.len(), std::hash::Hasher::finish(&h));
 }

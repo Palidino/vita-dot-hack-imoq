@@ -42,57 +42,132 @@ pub struct Packet {
 pub fn packets(bytes: &[u8]) -> Result<Vec<Packet>> {
     let mut out = Vec::new();
     let mut p = 0usize;
-    while p + 4 <= bytes.len() {
-        if bytes[p..p + 3] != [0, 0, 1] {
-            // Zero padding (none on the disc, but a sector-rounded copy).
-            if bytes[p..].iter().all(|&b| b == 0) {
-                break;
+    loop {
+        match step_at(bytes, p)? {
+            Step::Packet(packet, next) => {
+                out.push(packet);
+                p = next;
             }
-            return format_err(format!("PSS: no start code at 0x{p:x}"));
+            Step::Skip(next) => p = next,
+            Step::End => return Ok(out),
         }
-        let id = bytes[p + 3];
-        match id {
-            PACK => {
-                // MPEG-2 pack header: 10 bytes after the code, the last's low
-                // three bits the stuffing length.
-                let b4 = bytes.u8_at(p + 4)?;
-                if b4 & 0xc0 != 0x40 {
-                    return format_err(format!("PSS: MPEG-1 pack header at 0x{p:x}"));
-                }
-                p += 14 + (bytes.u8_at(p + 13)? & 7) as usize;
+    }
+}
+
+/// What starts at byte `p` of a PSS file.
+enum Step {
+    /// A PES packet, and where the next thing starts.
+    Packet(Packet, usize),
+    /// A pack header, and where the next thing starts.
+    Skip(usize),
+    /// The end code, zero padding, or the end of the bytes.
+    End,
+}
+
+fn step_at(bytes: &[u8], p: usize) -> Result<Step> {
+    if p + 4 > bytes.len() {
+        return Ok(Step::End);
+    }
+    if bytes[p..p + 3] != [0, 0, 1] {
+        // Zero padding (none on the disc, but a sector-rounded copy).
+        if bytes[p..].iter().all(|&b| b == 0) {
+            return Ok(Step::End);
+        }
+        return format_err(format!("PSS: no start code at 0x{p:x}"));
+    }
+    let id = bytes[p + 3];
+    match id {
+        PACK => {
+            // MPEG-2 pack header: 10 bytes after the code, the last's low
+            // three bits the stuffing length.
+            let b4 = bytes.u8_at(p + 4)?;
+            if b4 & 0xc0 != 0x40 {
+                return format_err(format!("PSS: MPEG-1 pack header at 0x{p:x}"));
             }
-            END => break,
-            _ if id < 0xb9 => return format_err(format!("PSS: start code {id:02x} outside a PES packet at 0x{p:x}")),
-            _ => {
-                let len = u16::from_be_bytes([bytes.u8_at(p + 4)?, bytes.u8_at(p + 5)?]) as usize;
-                let body = bytes.slice_at(p + 6, len)?;
-                let start = p + 6;
-                p = start + len;
-                if id == SYSTEM_HEADER || id == PADDING {
-                    out.push(Packet { stream: Stream::Other(id), pts: None, dts: None, offset: start, len });
-                    continue;
+            Ok(Step::Skip(p + 14 + (bytes.u8_at(p + 13)? & 7) as usize))
+        }
+        END => Ok(Step::End),
+        _ if id < 0xb9 => format_err(format!("PSS: start code {id:02x} outside a PES packet at 0x{p:x}")),
+        _ => {
+            let len = u16::from_be_bytes([bytes.u8_at(p + 4)?, bytes.u8_at(p + 5)?]) as usize;
+            let body = bytes.slice_at(p + 6, len)?;
+            let start = p + 6;
+            let next = start + len;
+            if id == SYSTEM_HEADER || id == PADDING {
+                return Ok(Step::Packet(Packet { stream: Stream::Other(id), pts: None, dts: None, offset: start, len }, next));
+            }
+            let (pts, dts, header) = pes_header(body)?;
+            let mut offset = start + header;
+            let mut n = len - header;
+            let stream = if (0xe0..0xf0).contains(&id) {
+                Stream::Video(id - 0xe0)
+            } else if id == PRIVATE_STREAM_1 {
+                let sub = bytes.slice_at(offset, 4)?;
+                if sub[0] != 0xff || sub[2] != 0 {
+                    return format_err(format!("PSS: private stream sub-header {sub:02x?} at 0x{offset:x}"));
                 }
-                let (pts, dts, header) = pes_header(body)?;
-                let mut offset = start + header;
-                let mut n = len - header;
-                let stream = if (0xe0..0xf0).contains(&id) {
-                    Stream::Video(id - 0xe0)
-                } else if id == PRIVATE_STREAM_1 {
-                    let sub = bytes.slice_at(offset, 4)?;
-                    if sub[0] != 0xff || sub[2] != 0 {
-                        return format_err(format!("PSS: private stream sub-header {sub:02x?} at 0x{offset:x}"));
-                    }
-                    offset += 4;
-                    n -= 4;
-                    Stream::Audio { kind: sub[1], channel: sub[3] }
-                } else {
-                    Stream::Other(id)
-                };
-                out.push(Packet { stream, pts, dts, offset, len: n });
+                offset += 4;
+                n -= 4;
+                Stream::Audio { kind: sub[1], channel: sub[3] }
+            } else {
+                Stream::Other(id)
+            };
+            Ok(Step::Packet(Packet { stream, pts, dts, offset, len: n }, next))
+        }
+    }
+}
+
+/// A PSS file demultiplexed as it is read, a piece at a time
+/// (`read(offset, len)`), never held whole: the 77 MB `OPENING.PSS` read
+/// whole needed a block the Vita's heap no longer had once the game had
+/// run a while.
+pub struct StreamDemux {
+    read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>> + Send>,
+    size: u64,
+    /// File bytes from `at` on; `p` is the next packet's place in them.
+    buf: Vec<u8>,
+    at: u64,
+    p: usize,
+}
+
+impl StreamDemux {
+    /// Bytes read at a time.
+    const READ: usize = 256 << 10;
+    /// A PES packet's most bytes (with its header), and more: a packet is
+    /// parsed only with this much of the file before it.
+    const PACKET: usize = 70 << 10;
+
+    pub fn new(size: u64, read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>> + Send>) -> StreamDemux {
+        StreamDemux { read, size, buf: Vec::new(), at: 0, p: 0 }
+    }
+
+    /// The next PES packet: its stream, time stamp and payload; None at
+    /// the end.
+    pub fn next_packet(&mut self) -> Result<Option<(Stream, Option<u64>, Vec<u8>)>> {
+        loop {
+            let end = self.at + self.buf.len() as u64;
+            if self.buf.len() - self.p < Self::PACKET && end < self.size {
+                self.buf.drain(..self.p);
+                self.at += self.p as u64;
+                self.p = 0;
+                let n = Self::READ.min((self.size - end) as usize);
+                let more = (self.read)(end, n)?;
+                if more.is_empty() {
+                    return format_err("PSS: the file ends early");
+                }
+                self.buf.extend_from_slice(&more);
+            }
+            match step_at(&self.buf, self.p)? {
+                Step::Packet(packet, next) => {
+                    self.p = next;
+                    let payload = self.buf[packet.offset..packet.offset + packet.len].to_vec();
+                    return Ok(Some((packet.stream, packet.pts, payload)));
+                }
+                Step::Skip(next) => self.p = next,
+                Step::End => return Ok(None),
             }
         }
     }
-    Ok(out)
 }
 
 /// The MPEG-2 PES header: PTS, DTS and its length (3 + header_data_length).
@@ -136,6 +211,28 @@ pub struct SoundHeader {
     pub loop_end: i32,
 }
 
+impl SoundHeader {
+    /// The header at the head of the audio ([`Audio::HEADER`] bytes), and
+    /// `SSbd`'s size.
+    pub fn parse(raw: &[u8]) -> Result<(SoundHeader, u32)> {
+        if raw.len() < Audio::HEADER || &raw[0..4] != b"SShd" || &raw[32..36] != b"SSbd" {
+            return format_err("PSS: audio does not start with SShd / SSbd");
+        }
+        if raw.u32_at(4)? != 0x18 {
+            return format_err("PSS: SShd size is not 0x18");
+        }
+        let header = SoundHeader {
+            format: raw.i32_at(8)?,
+            rate: raw.i32_at(12)?,
+            channels: raw.i32_at(16)?,
+            interleave: raw.i32_at(20)?,
+            loop_start: raw.i32_at(24)?,
+            loop_end: raw.i32_at(28)?,
+        };
+        Ok((header, raw.u32_at(36)?))
+    }
+}
+
 /// The audio of a PSS: its header and the sound bytes after it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Audio {
@@ -153,21 +250,7 @@ impl Audio {
     pub const HEADER: usize = 40;
 
     fn parse(kind: u8, mut raw: Vec<u8>) -> Result<Audio> {
-        if raw.len() < Self::HEADER || &raw[0..4] != b"SShd" || &raw[32..36] != b"SSbd" {
-            return format_err("PSS: audio does not start with SShd / SSbd");
-        }
-        if raw.u32_at(4)? != 0x18 {
-            return format_err("PSS: SShd size is not 0x18");
-        }
-        let header = SoundHeader {
-            format: raw.i32_at(8)?,
-            rate: raw.i32_at(12)?,
-            channels: raw.i32_at(16)?,
-            interleave: raw.i32_at(20)?,
-            loop_start: raw.i32_at(24)?,
-            loop_end: raw.i32_at(28)?,
-        };
-        let body_size = raw.u32_at(36)?;
+        let (header, body_size) = SoundHeader::parse(&raw)?;
         // The samples are kept in the buffer they came in, not copied.
         raw.drain(..Self::HEADER);
         Ok(Audio { kind, header, body_size, data: raw })

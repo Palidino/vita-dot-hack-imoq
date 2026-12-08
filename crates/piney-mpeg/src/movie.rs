@@ -77,14 +77,6 @@ impl MovieAudio {
 /// pictures decode on the caller's thread as it asks for them.
 pub static WORKER_SETUP: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
-/// A movie file being read ahead of its playing, by a runner that knows it
-/// comes next (vita-step reads the opening while the logos play: read
-/// whole, it took the card 6 to 13 s). [`Movie::open`] of that path takes
-/// it, waiting for the read if it has not finished, instead of reading it.
-#[allow(clippy::type_complexity)]
-pub static READ_AHEAD: std::sync::Mutex<Option<(String, std::thread::JoinHandle<Option<Vec<u8>>>)>> =
-    std::sync::Mutex::new(None);
-
 /// The worker's nanoseconds decoding, and its pictures.
 pub static DECODE_TIMES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
@@ -104,27 +96,37 @@ pub struct Movie {
     ended: bool,
     shown: u32,
     audio: Option<MovieAudio>,
+    /// A streamed movie's reading ([`Movie::stream`]).
+    feed: Option<std::sync::Arc<std::sync::Mutex<Feed>>>,
 }
 
 impl Movie {
     /// Open the movie at `path` on the disc (`PSS/OPENING.PSS`; see
     /// [`disc_path`] for the game's own names).
     pub fn open(iso: &mut Iso, path: &str) -> Result<Movie> {
-        let ahead = {
-            let mut r = READ_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match r.take() {
-                Some((p, h)) if p == path => Some(h),
-                other => {
-                    *r = other;
-                    None
-                }
-            }
+        Movie::from_demuxed(pss::demux_owned(iso.read_path(path)?)?)
+    }
+
+    /// The movie at `path` read from the disc as it plays, a piece at a
+    /// time: never the whole file at once (`OPENING.PSS` is 77 MB, a block
+    /// the Vita's heap no longer had once the game had run a while). Its
+    /// sound comes the same way: [`Movie::take_audio`] has what has been
+    /// read so far, [`Movie::more_audio`] what was read since.
+    pub fn stream(mut iso: Iso, path: &str) -> Result<Movie> {
+        use std::sync::{Arc, Mutex};
+        let entry = iso.find(path)?;
+        let size = u64::from(entry.size);
+        let demux = pss::StreamDemux::new(size, Box::new(move |at, n| iso.read_at(&entry, at, n)));
+        let feed = Arc::new(Mutex::new(Feed { demux, sound: SoundFeed::default() }));
+        let f = feed.clone();
+        let mut decoder = Decoder::streaming(Box::new(move || lock(&f).next_video()));
+        let sequence = decoder.read_sequence()?.clone();
+        let audio = lock(&feed).sound.take()?;
+        let decoder = match WORKER_SETUP.get() {
+            Some(&setup) => worker(decoder, setup)?,
+            None => Source::Here(decoder),
         };
-        let bytes = match ahead.and_then(|h| h.join().ok().flatten()) {
-            Some(b) => b,
-            None => iso.read_path(path)?,
-        };
-        Movie::from_demuxed(pss::demux_owned(bytes)?)
+        Ok(Movie { decoder, sequence, ahead: VecDeque::new(), ended: false, shown: 0, audio, feed: Some(feed) })
     }
 
     /// A movie from the bytes of a PSS file.
@@ -149,7 +151,7 @@ impl Movie {
             Some(&setup) => worker(decoder, setup)?,
             None => Source::Here(decoder),
         };
-        Ok(Movie { decoder, sequence, ahead: VecDeque::new(), ended: false, shown: 0, audio })
+        Ok(Movie { decoder, sequence, ahead: VecDeque::new(), ended: false, shown: 0, audio, feed: None })
     }
 
     pub fn width(&self) -> usize {
@@ -229,9 +231,105 @@ impl Movie {
         self.audio.as_ref()
     }
 
-    /// The sound, moved out (for handing to the audio engine whole).
+    /// The sound, moved out (for handing to the audio engine whole; a
+    /// streamed movie's, as much as has been read).
     pub fn take_audio(&mut self) -> Option<MovieAudio> {
         self.audio.take()
+    }
+
+    /// A streamed movie's sound read since the last call (interleaved, as
+    /// [`MovieAudio::samples`]); empty when there is none.
+    pub fn more_audio(&mut self) -> Result<Vec<i16>> {
+        match &self.feed {
+            Some(f) => Ok(lock(f).sound.take()?.map(|a| a.samples).unwrap_or_default()),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A streamed PSS's reading, shared by the decoder (video) and the player
+/// (sound).
+struct Feed {
+    demux: pss::StreamDemux,
+    sound: SoundFeed,
+}
+
+impl Feed {
+    /// The next piece of the video stream, the sound before it kept;
+    /// None at the end of the file.
+    fn next_video(&mut self) -> Result<Option<Vec<u8>>> {
+        while let Some((stream, _pts, payload)) = self.demux.next_packet()? {
+            match stream {
+                pss::Stream::Video(0) => return Ok(Some(payload)),
+                pss::Stream::Audio { kind, channel: 0 } => self.sound.push(kind, &payload)?,
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Channel 0's sound as it is demultiplexed: its header once read, the
+/// samples made since last taken, and the bytes of a block set not yet
+/// whole. The same samples as [`pss::Audio::pcm`] of the whole.
+#[derive(Default)]
+struct SoundFeed {
+    kind: Option<u8>,
+    header: Option<SoundHeader>,
+    raw: Vec<u8>,
+    samples: Vec<i16>,
+}
+
+impl SoundFeed {
+    fn push(&mut self, kind: u8, payload: &[u8]) -> Result<()> {
+        if self.kind.is_some_and(|k| k != kind) {
+            return Err(Error::Format("PSS: audio changes kind".into()));
+        }
+        if kind != 0xa0 {
+            return Err(Error::Format(format!("PSS audio kind {kind:02x} (only PCM)")));
+        }
+        self.kind = Some(kind);
+        self.raw.extend_from_slice(payload);
+        if self.header.is_none() {
+            if self.raw.len() < pss::Audio::HEADER {
+                return Ok(());
+            }
+            self.header = Some(SoundHeader::parse(&self.raw)?.0);
+            self.raw.drain(..pss::Audio::HEADER);
+        }
+        let Some(h) = self.header else { return Ok(()) };
+        let ch = h.channels.max(1) as usize;
+        let il = h.interleave as usize;
+        if il == 0 || !il.is_multiple_of(2) {
+            return Err(Error::Format("PSS: bad audio interleave".into()));
+        }
+        let set = il * ch;
+        let whole = self.raw.len() / set * set;
+        for blocks in self.raw[..whole].chunks_exact(set) {
+            for i in 0..il / 2 {
+                for c in 0..ch {
+                    let at = c * il + 2 * i;
+                    self.samples.push(i16::from_le_bytes([blocks[at], blocks[at + 1]]));
+                }
+            }
+        }
+        self.raw.drain(..whole);
+        Ok(())
+    }
+
+    /// The samples made since the last take, with the header; None before
+    /// the header (or with no sound).
+    fn take(&mut self) -> Result<Option<MovieAudio>> {
+        Ok(self.header.map(|header| MovieAudio {
+            rate: header.rate as u32,
+            channels: header.channels as u16,
+            samples: std::mem::take(&mut self.samples),
+            header,
+        }))
     }
 }
 

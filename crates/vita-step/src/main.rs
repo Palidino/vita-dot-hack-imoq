@@ -270,22 +270,6 @@ fn skip_undrawn() {
     piney_desktop::EXACT_DRAW_MATRICES.store(false, Relaxed);
 }
 
-/// `path` on the disc read on a thread of its own, for
-/// `piney_mpeg::movie::Movie::open` to take.
-#[cfg(target_os = "vita")]
-fn read_ahead(path: &'static str) {
-    let h = std::thread::Builder::new().name("read-ahead".into()).spawn(move || {
-        let t = std::time::Instant::now();
-        let mut iso = piney_data::iso::Iso::open(DISC).ok()?;
-        let b = iso.read_path(path).ok();
-        println!("vita-step: read {path} ahead in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
-        b
-    });
-    if let Ok(h) = h {
-        *piney_mpeg::movie::READ_AHEAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path.into(), h));
-    }
-}
-
 fn main() {
     // SAFETY: before any other thread starts.
     unsafe { std::env::set_var("PINEY_HOME", PINEY_HOME) };
@@ -304,9 +288,6 @@ fn main() {
     // frames late.)
     #[cfg(target_os = "vita")]
     let _ = piney_mpeg::decoder::SLICE_HELPERS.set(&[sound::slice_helper]);
-    // The opening, read while the boot and the logos go on.
-    #[cfg(target_os = "vita")]
-    read_ahead("PSS/OPENING.PSS");
     present::init();
     present::splash();
     // The sound's banks load on the second core while the game boots.
@@ -540,6 +521,11 @@ fn main() {
                 );
             }
             sound_main = std::time::Duration::ZERO;
+            #[cfg(target_os = "vita")]
+            {
+                let (heap, user) = free_memory();
+                println!("vita-step: memory: heap {heap} MB free of {}, system {user} MB free", _newlib_heap_size_user >> 20);
+            }
             {
                 use std::sync::atomic::Ordering::Relaxed;
                 let d = &piney_mpeg::movie::DECODE_TIMES;
@@ -609,6 +595,32 @@ fn main() {
         }
         // Drawn: the session keeps it as the picture on screen.
         session.return_frame(frame);
+    }
+}
+
+/// The newlib heap's free bytes (`mallinfo`'s fordblks) and the system's
+/// free user memory (`sceKernelGetFreeMemorySize`), in MB.
+#[cfg(target_os = "vita")]
+fn free_memory() -> (u32, u32) {
+    #[repr(C)]
+    struct MallInfo([u32; 10]);
+    #[repr(C)]
+    struct FreeInfo {
+        size: i32,
+        user: i32,
+        cdram: i32,
+        phycont: i32,
+    }
+    unsafe extern "C" {
+        fn mallinfo() -> MallInfo;
+        fn sceKernelGetFreeMemorySize(info: *mut FreeInfo) -> i32;
+    }
+    // SAFETY: plain C calls; `info` is written by the call.
+    unsafe {
+        let m = mallinfo();
+        let mut info = FreeInfo { size: size_of::<FreeInfo>() as i32, user: 0, cdram: 0, phycont: 0 };
+        sceKernelGetFreeMemorySize(&mut info);
+        (m.0[8] >> 20, (info.user.max(0) as u32) >> 20)
     }
 }
 
