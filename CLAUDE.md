@@ -18,7 +18,7 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
   with fixed-function GL (vitaGL on the Vita). Checked on Linux against the CPU
   GS through OSMesa (`examples/gl_probe.rs`, `--features osmesa`): title,
   ALTIMIT boot stream and name entry match.
-- Not done: sound, frame-buffer effects (blur, transitions), shadows, fog.
+- Not done: frame-buffer effects (blur, transitions), shadows, fog.
 - Runs on the console (2026-12-07): logos, opening movie, title, New Game,
   the ALTIMIT stream, name entry, the desktop. Not yet into The World.
   vitaGL r1539 has every GL call gl_draw.rs uses.
@@ -161,7 +161,10 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
   template.xml), made with ffmpeg's palettegen. build.sh packs them and
   `splash.rgb` (pic0 as raw RGB), which `present::splash` draws right
   after vitaGL starts until the game's first frame. LiveArea changes need
-  the VPK installed (`app install`), not just the eboot.
+  the VPK installed (`app install`), not just the eboot - and a fresh
+  install: an update over the app copies only icon0 into the LiveArea's
+  cache (`ur0:appmeta/DHACK0003`), and VitaShell's Refresh LiveArea did
+  not help. Delete the bubble first.
 
 ## Next
 
@@ -171,8 +174,42 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
    on the CPU. Step (52-68 ms): profile on the console (libperf, needs its
    kernel plugin in the tai config: ask first). The save card stays empty
    so far: every test replays New Game.
-2. Logos/movie step ~55 ms (PSS decode on the CPU).
+2. Movies: done (60 fps). Left: the opening's ~1.6 s load (demux and
+   PCM conversion), BGM streams (`bgm_stream`) read whole.
 3. Sound (piney-audio's mixer rendered headless into sceAudio), then the
    frame-buffer effects.
 4. Unused leftovers of the title-only stepper in `port/vita-step` (`src/`,
    `Cargo.toml`, patches, `game.iso`) can go.
+- Sound (2026-12-08): `crates/vita-step/src/sound.rs`. piney-audio's
+  mixer (`Audio::headless`, no cpal) renders on core 1 at priority 64
+  into an sceAudioOut port (256-sample grains, the mixer locked 64 at a
+  time); its banks load on that core while the game boots (4.2 s, hidden).
+  The game's thread routes events (`piney_game::handle`, now public and
+  not behind `window`) and calls `audio.frame()`. Mixer: 38-50% of core 1
+  in the town. Game-side calls go ahead of the render thread's next lock
+  (`Audio::wanting`): the game thread's wait fell from 0.7 to 0.27 ms a
+  frame. Reverb without divisions or zero taps. `examples/sound_probe.rs`
+  writes the Mac's WAV (title / town / opening); its hash must not change
+  with mixer work. Town walk with sound: 29.6 then 30.0 fps. The output
+  thread alternates two buffers: the port plays from the one handed over
+  after `sceAudioOutOutput` returns (one buffer was gritty).
+- Movies (2026-12-08): logos and the whole opening hold 60 fps (was ~15).
+  - `piney_mpeg::movie::PLANES`: the frame carries the decoder's Y/Cb/Cr
+    planes (`UploadFormat::Yuv420`, `piney_draw::ipu_rgba`); vita-step's
+    `movie.rs` skips the batch, converts on the GPU into a picture-sized
+    texture (exact: `examples/movie_gl_probe.rs`, OSMesa) and draws it
+    bilinear. vitaGL crashed *linking* a fragment shader that took `floor`
+    of a varying for texel coordinates (found by bisecting on the console).
+  - Decode off the game's thread: `movie::WORKER_SETUP` (core 2), and each
+    picture's macroblock rows shared with a helper on the mixer's core
+    (`decoder::SLICE_HELPERS`, priority 100). Opening 26-29 ms a picture.
+    A second helper on core 0 below the game's priority still made game
+    frames late: dropped. The main thread is pinned to core 0 now
+    (unpinned it took the helper's core). `mc` has a fast in-picture path.
+    `examples/movie_probe.rs` digests every picture (and `skippable()`):
+    unchanged by all of it.
+  - `pss::demux_owned` demuxes in the file's own buffer (peak 77 + 18 MB,
+    not 77 + 77: the sound banks made the old peak run out of heap).
+    `movie::READ_AHEAD`: vita-step reads OPENING.PSS from boot (the card
+    takes 6-13 s for it); the opening's load stall is ~1.6 s (was 14 s).
+  - The opening is full-frame 4:3 640 x 448 (no letterbox): it stays 4:3.
