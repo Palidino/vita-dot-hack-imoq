@@ -1,9 +1,11 @@
 # vita-dothack
 
 Porting .hack//Infection (PS2, SLUS-20267) to the PS Vita. The game logic is
-piney_apples (`.src/piney_apples`, a Rust reimplementation that plays the disc);
-the Vita runner is its crate `crates/vita-step`. README.md has the setup history
-(VitaSDK in `~/vitasdk`, `env.sh`, psp2-tooling, vita-agent-use).
+piney_apples (`piney_apples/`, a Rust reimplementation that plays the disc);
+the Vita runner is its crate `crates/vita-step`. README.md is the public
+overview; docs/development.md the toolchain, console testing and probes.
+Here: VitaSDK in `~/vitasdk` (`env.sh`), psp2-tooling and vita-agent-use
+cloned beside the repo (gitignored).
 
 ## State (2026-12-07, evening)
 
@@ -66,11 +68,11 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
 ## Build and deploy
 
 - `sh port/vita-step/build.sh [--probe]` -> `port/vita-step/build/infection-step.vpk`
-  plus `port/vita-step/build/ux0/data/dothack/` (port data in `piney/`, made by
-  piney-build from the disc; `card/`). `--probe` first runs
-  `new_game_probe` on the Mac (New Game into name entry, PNGs).
-- On the card, `ux0:data/dothack/`: `infection.iso` (the whole disc),
-  `piney/`, `card/`. `PINEY_HOME` is set to `ux0:data/dothack/piney` by vita-step.
+  (nothing of the game's in it). `--probe` first runs `new_game_probe` on
+  the Mac (New Game into name entry, PNGs).
+- On the card, `ux0:data/dothack/`: `infection.iso` (the whole disc, the
+  one file copied there), `piney/` (port data, made by piney-build from the
+  disc at the first boot), `card/` (made at start). `PINEY_HOME` is set to `ux0:data/dothack/piney` by vita-step.
 - Upload: VitaShell USB mode only (a Wi-Fi `fs upload` crashed the Vita), then
   vita-agent-use (`vita-agent-use/`, see its AGENTS.md: start `serve`, check
   `server status`) to launch, read stdout and debug. vita-step prints step /
@@ -174,8 +176,8 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
    on the CPU. Step (52-68 ms): profile on the console (libperf, needs its
    kernel plugin in the tai config: ask first). The save card stays empty
    so far: every test replays New Game.
-2. Movies: done (60 fps). Left: the opening's ~1.6 s load (demux and
-   PCM conversion), BGM streams (`bgm_stream`) read whole.
+2. Movies: done (60 fps, streamed). Left: BGM streams (`bgm_stream`)
+   read whole.
 3. Sound (piney-audio's mixer rendered headless into sceAudio), then the
    frame-buffer effects.
 4. Unused leftovers of the title-only stepper in `port/vita-step` (`src/`,
@@ -208,8 +210,28 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
     (unpinned it took the helper's core). `mc` has a fast in-picture path.
     `examples/movie_probe.rs` digests every picture (and `skippable()`):
     unchanged by all of it.
-  - `pss::demux_owned` demuxes in the file's own buffer (peak 77 + 18 MB,
-    not 77 + 77: the sound banks made the old peak run out of heap).
-    `movie::READ_AHEAD`: vita-step reads OPENING.PSS from boot (the card
-    takes 6-13 s for it); the opening's load stall is ~1.6 s (was 14 s).
+  - Movies stream from the disc (`Movie::stream`): the title's replay
+    of the opening crashed reading OPENING.PSS whole (a 77 MB block, the
+    heap 80 MB free but fragmented). A reader thread reads the file up
+    to 4 MB ahead (`movie::READ_AHEAD_BYTES`; the decode worker reading
+    the card itself made frames late); `pss::StreamDemux` demuxes it; the
+    decoder holds 256 KB ahead and reads on until the next picture is
+    whole (`Decoder::streaming`); the sound reaches the mixer in pieces
+    (`Movie::more_audio` -> `Event::StreamPcm`, which drops what has
+    played). A movie opens in ~145 ms; the opening holds 60.3 fps.
+    `movie_probe STREAM=1` gives the same picture and sound digests
+    (OPENING `486ffaace7208bd2` / sound `d123f9b76aa078d8`, LOGO_B
+    `21b83a3d4aa83efc`); `sound_probe` 240 s of the title (replay
+    included) is the same WAV. vita-step prints free heap and system
+    memory with its timings (the heap figure counts only the part
+    already taken from the system).
   - The opening is full-frame 4:3 640 x 448 (no letterbox): it stays 4:3.
+- First boot (2026-12-08): vita-step makes the disc's port data itself
+  (`piney_build::image_data`, on a thread of its own so piney-gen's
+  thread-local caches go with it), so install is the VPK plus the ISO.
+  piney-gen's peak live heap went 530 MB (RSS) -> 107 MB on the Mac:
+  the DWARF tree reads attributes from the `.debug` bytes (105 -> 28 MB),
+  a volume's programs share one parsed executable (`volume::exe`,
+  `Program::from_elf`), and `statics` scans DATA.BIN from the image a
+  member at a time. The 31 files are byte-identical to before, made on
+  the Mac or the Vita. It takes 74 s on the Vita, behind the splash.
