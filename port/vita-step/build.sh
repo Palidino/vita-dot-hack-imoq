@@ -1,19 +1,18 @@
 #!/bin/sh
 # Build .hack//Infection for the Vita: vita-step (piney_apples's crates/vita-step,
-# the game's Session drawn by vitaGL) as port/vita-step/build/infection-step.vpk,
-# and the files that go beside it on the memory card in
-# port/vita-step/build/ux0/data/dothack/.
+# the game's Session drawn by vitaGL) as port/vita-step/build/infection-step.vpk.
 #
-#   sh port/vita-step/build.sh            build the VPK and the card folder
-#   sh port/vita-step/build.sh --probe    also run the PC check first
+#   sh port/vita-step/build.sh            build the VPK
+#   sh port/vita-step/build.sh --probe    also run the PC check first (needs
+#                                         disc/infection.iso)
 #
-# The card folder holds the port data (piney/), not the disc: copy
-# disc/infection.iso to ux0:data/dothack/infection.iso once yourself.
+# The VPK holds nothing of the game's: copy your disc image to
+# ux0:data/dothack/infection.iso; the first boot makes its port data.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/../.." && pwd)
-src="$root/.src/piney_apples"
+src="$root/piney_apples"
 out="$here/build"
 disc="$root/disc/infection.iso"
 target=armv7-sony-vita-newlibeabihf
@@ -55,20 +54,7 @@ vita-pack-vpk -s "$out/param.sfo" -b "$out/eboot.bin" \
     -a "$out/splash.rgb=splash.rgb" \
     "$out/infection-step.vpk"
 
-# The port data the game reads beside the disc (its event scripts), made by
-# piney-build from the disc as the desktop launcher makes it, in the folder
-# PINEY_HOME names on the Vita (ux0:data/dothack/piney). Its name carries the
-# disc's file name and size.
-size=$(stat -f %z "$disc" 2>/dev/null || stat -c %s "$disc")
-data="$out/ux0/data/dothack/piney/data/infection-$(printf '%x' "$size")"
-if [ ! -f "$data/EVENTS.EVS" ]; then
-    echo "== port data"
-    (cd "$src" && PINEY_HOME="$out/ux0/data/dothack/piney" cargo run --release -p vita-step --example port_data -- "$disc")
-fi
-mkdir -p "$out/ux0/data/dothack/card"
-
 ls -l "$out/infection-step.vpk"
-echo "Copy to the Vita (VitaShell, USB mode):"
-echo "  $out/infection-step.vpk     anywhere, then install it"
-echo "  $out/ux0/data/dothack/       to ux0:data/dothack/ (merge)"
-echo "  $disc  to ux0:data/dothack/infection.iso (once)"
+echo "On the Vita: install $out/infection-step.vpk, and copy"
+echo "  $disc to ux0:data/dothack/infection.iso (once)."
+echo "The first boot makes the disc's port data in ux0:data/dothack/piney."

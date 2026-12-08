@@ -117,12 +117,18 @@ fn step_at(bytes: &[u8], p: usize) -> Result<Step> {
     }
 }
 
+/// A PES packet's stream, time stamp and payload.
+pub type Payload = (Stream, Option<u64>, Vec<u8>);
+
+/// What [`StreamDemux`] reads the file with: `len` bytes at `offset`.
+pub type Read = Box<dyn FnMut(u64, usize) -> Result<Vec<u8>> + Send>;
+
 /// A PSS file demultiplexed as it is read, a piece at a time
 /// (`read(offset, len)`), never held whole: the 77 MB `OPENING.PSS` read
 /// whole needed a block the Vita's heap no longer had once the game had
 /// run a while.
 pub struct StreamDemux {
-    read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>> + Send>,
+    read: Read,
     size: u64,
     /// File bytes from `at` on; `p` is the next packet's place in them.
     buf: Vec<u8>,
@@ -137,13 +143,13 @@ impl StreamDemux {
     /// parsed only with this much of the file before it.
     const PACKET: usize = 70 << 10;
 
-    pub fn new(size: u64, read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>> + Send>) -> StreamDemux {
+    pub fn new(size: u64, read: Read) -> StreamDemux {
         StreamDemux { read, size, buf: Vec::new(), at: 0, p: 0 }
     }
 
     /// The next PES packet: its stream, time stamp and payload; None at
     /// the end.
-    pub fn next_packet(&mut self) -> Result<Option<(Stream, Option<u64>, Vec<u8>)>> {
+    pub fn next_packet(&mut self) -> Result<Option<Payload>> {
         loop {
             let end = self.at + self.buf.len() as u64;
             if self.buf.len() - self.p < Self::PACKET && end < self.size {

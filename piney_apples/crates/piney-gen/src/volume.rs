@@ -94,6 +94,21 @@ type Programs = HashMap<(Vol, Option<&'static str>), Rc<Program>>;
 
 thread_local! {
     static PROGRAMS: RefCell<Programs> = RefCell::new(HashMap::new());
+    /// Each volume's executable, its names added: one copy for all its
+    /// programs.
+    static EXES: RefCell<HashMap<Vol, Rc<crate::elf::Elf>>> = RefCell::new(HashMap::new());
+}
+
+/// The volume's executable, its names added, read once a run.
+fn exe(volume: Vol) -> Result<Rc<crate::elf::Elf>, String> {
+    if let Some(e) = EXES.with(|m| m.borrow().get(&volume).cloned()) {
+        return Ok(e);
+    }
+    let exe = volume.exe();
+    let elf = crate::elf::Elf::parse(crate::source::read(volume, exe)?, exe)?;
+    let e = Rc::new(Program::named(elf, || crate::source::syms(volume))?);
+    EXES.with(|m| m.borrow_mut().insert(volume, e.clone()));
+    Ok(e)
 }
 
 /// The volume's executable with `overlay` loaded, read once a run.
@@ -101,10 +116,8 @@ pub fn open(volume: Vol, overlay: Option<&'static str>) -> Result<Ctx, String> {
     if let Some(p) = PROGRAMS.with(|m| m.borrow().get(&(volume, overlay)).cloned()) {
         return Ok(Ctx { volume, overlay, p });
     }
-    let exe = volume.exe();
     let read = || -> Result<Program, String> {
-        let elf = crate::elf::Elf::parse(crate::source::read(volume, exe)?, exe)?;
-        Program::from_parts(elf, || crate::source::syms(volume), |path| crate::source::read(volume, path), overlay)
+        Program::from_elf(exe(volume)?, |path| crate::source::read(volume, path), overlay)
     };
     let p = Rc::new(read().map_err(|e| format!("{}: {e}", volume.tag()))?);
     PROGRAMS.with(|m| m.borrow_mut().insert((volume, overlay), p.clone()));
@@ -125,4 +138,5 @@ pub fn ctx(volume: Vol, overlay: Option<&'static str>) -> Ctx {
 /// Drop the volume's programs read so far (their names changed).
 pub fn forget(volume: Vol) {
     PROGRAMS.with(|m| m.borrow_mut().retain(|k, _| k.0 != volume));
+    EXES.with(|m| m.borrow_mut().remove(&volume));
 }

@@ -56,13 +56,13 @@ fn classes() -> Result<BTreeMap<String, Class>, String> {
     let dw = crate::dtype::dwarf()?;
     // Infection's DWARF: each named class and struct, with its first base.
     let mut bases: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for d in &dw.dies {
+    for d in dw.iter() {
         if d.tag != TAG_CLASS && d.tag != TAG_STRUCT {
             continue;
         }
         let Some(name) = d.name().filter(|n| !n.starts_with('@') && !n.is_empty()) else { continue };
         let base = d.children.iter().map(|&c| dw.die(c)).find(|c| c.tag == TAG_INHERITANCE).and_then(|c| {
-            match dw.type_of(c)? {
+            match dw.type_of(&c)? {
                 Ty::Named(i) => dw.die(i).name().map(str::to_string),
                 _ => None,
             }

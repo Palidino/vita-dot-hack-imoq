@@ -71,7 +71,9 @@ pub struct Reloc {
 }
 
 pub struct Program {
-    pub elf: Elf,
+    /// The executable, shared by the volume's programs (one for each
+    /// overlay): read once, not once a program.
+    pub elf: std::rc::Rc<Elf>,
     pub main_index: usize,
     pub main_seg: Segment,
     pub overlay_index: HashMap<String, usize>,
@@ -140,11 +142,17 @@ impl Program {
     /// sidecar's text and what to call it), and `overlay` read by
     /// `read(path on the disc)`.
     pub fn from_parts(
-        mut elf: Elf,
+        elf: Elf,
         syms: impl FnOnce() -> Result<Option<(String, String)>, String>,
         read: impl FnOnce(&str) -> Result<Vec<u8>, String>,
         overlay: Option<&str>,
     ) -> Result<Program, String> {
+        Program::from_elf(std::rc::Rc::new(Program::named(elf, syms)?), read, overlay)
+    }
+
+    /// The section names of a stripped executable (its loaded sections in
+    /// [`SECTION_ORDER`]), its symbols from `syms` added.
+    fn index(elf: &Elf) -> HashMap<String, usize> {
         let mut index: HashMap<String, usize> =
             elf.sections.iter().enumerate().map(|(i, s)| (s.name.clone(), i)).collect();
         if !index.contains_key("main") {
@@ -153,11 +161,32 @@ impl Program {
             for (name, i) in SECTION_ORDER.iter().zip(loaded) {
                 index.insert(name.to_string(), i);
             }
+        }
+        index
+    }
+
+    /// The executable with a stripped one's symbols added from `syms` (a
+    /// sidecar's text and what to call it): what [`Program::from_elf`]
+    /// takes, for every overlay.
+    pub fn named(mut elf: Elf, syms: impl FnOnce() -> Result<Option<(String, String)>, String>) -> Result<Elf, String> {
+        if !elf.sections.iter().any(|s| s.name == "main") {
+            let index = Program::index(&elf);
             if let Some((text, what)) = syms()? {
                 let extra = symbols_from(&text, &what, &index)?;
                 elf.symbols.extend(extra);
             }
         }
+        Ok(elf)
+    }
+
+    /// The executable [`Program::named`] made, with `overlay` read by
+    /// `read(path on the disc)`.
+    pub fn from_elf(
+        elf: std::rc::Rc<Elf>,
+        read: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+        overlay: Option<&str>,
+    ) -> Result<Program, String> {
+        let index = Program::index(&elf);
         let main_index = index["main"];
         let main = &elf.sections[main_index];
         let main_seg = *elf

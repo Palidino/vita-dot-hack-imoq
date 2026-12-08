@@ -19,10 +19,11 @@ piney-mpeg.workspace = true
 # bench.rs times a Mat4 product.
 glam.workspace = true
 
-[dev-dependencies]
-# The probe makes a disc image's port data (its event scripts) as the
-# launcher does.
+# The disc's port data (its event scripts and tables), made on the
+# console from the disc at the first boot, as the desktop launcher makes it.
 piney-build = { path = "../piney-build" }
+
+[dev-dependencies]
 # field_probe's reference picture: the desktop's wgpu renderer.
 piney-gs = { path = "../piney-gs" }
 

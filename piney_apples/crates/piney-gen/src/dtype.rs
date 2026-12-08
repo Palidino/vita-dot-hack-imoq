@@ -138,14 +138,14 @@ pub fn ty_doc(name: &str, over: &[(String, Layout)], doc: Option<&str>) -> Layou
     let d = dw.die(d);
     let lay = |t: &Ty, path: &str| layout(&dw, name, over, t, path);
     let mut fields = Vec::new();
-    for &c in &d.children {
+    for &c in d.children {
         let c = dw.die(c);
         if c.tag != TAG_MEMBER {
             continue;
         }
-        let off = dwarf::member_offset(c).unwrap_or_else(|| panic!("{name}: a member without an offset"));
+        let off = dwarf::member_offset(&c).unwrap_or_else(|| panic!("{name}: a member without an offset"));
         let cname = c.name().unwrap_or_default();
-        let t = dw.type_of(c).unwrap_or(Ty::Unknown);
+        let t = dw.type_of(&c).unwrap_or(Ty::Unknown);
         let mut l = lay(&t, cname);
         if let (Some(width), Layout::Num(num)) = (c.num(AT_BIT_SIZE), &l) {
             l = Layout::Bits { num: *num, shift: c.num(AT_BIT_OFFSET).unwrap_or(0) as u32, width: width as u32 };
@@ -186,7 +186,7 @@ fn layout(dw: &Dwarf, name: &str, over: &[(String, Layout)], t: &Ty, path: &str)
         Ty::Named(i) => {
             let sub = dw.die(*i);
             if sub.tag == TAG_TYPEDEF {
-                let t = dw.type_of(sub).unwrap_or(Ty::Unknown);
+                let t = dw.type_of(&sub).unwrap_or(Ty::Unknown);
                 return layout(dw, name, over, &t, path);
             }
             let prefix = format!("{path}.");

@@ -6,9 +6,10 @@
 //! and is drawn by the GPU through vitaGL ([`gl_draw`]), at 4:3 across the
 //! screen's height.
 //!
-//! On the memory card, under `ux0:data/dothack/` (copied once over
-//! VitaShell's USB mode): `infection.iso`, the whole disc; `piney/`, its
-//! port data; `card/`, memory card slot 1 (made at start).
+//! On the memory card, under `ux0:data/dothack/`: `infection.iso`, the
+//! whole disc (the one file copied there); `piney/`, its port data (made
+//! from the disc at the first boot); `card/`, memory card slot 1 (made at
+//! start).
 #![allow(unsafe_code)]
 
 use std::path::{Path, PathBuf};
@@ -290,6 +291,26 @@ fn main() {
     let _ = piney_mpeg::decoder::SLICE_HELPERS.set(&[sound::slice_helper]);
     present::init();
     present::splash();
+    // The disc's port data (its event scripts and tables), made from the
+    // disc once, at the first boot, behind the splash: nothing taken from
+    // the game ships with the app.
+    // On a thread of its own: the generator's caches (its programs and
+    // the executable's DWARF, ~70 MB) are the thread's, and go with it.
+    let t = std::time::Instant::now();
+    let made = std::thread::Builder::new()
+        .name("port-data".into())
+        .stack_size(4 << 20)
+        .spawn(|| piney_build::image_data(Path::new(DISC)))
+        .map_err(|e| e.to_string())
+        .and_then(|h| h.join().unwrap_or_else(|_| Err("the port data's thread panicked".into())));
+    match made {
+        Ok(true) => println!("vita-step: port data made in {:.1} s", t.elapsed().as_secs_f64()),
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("vita-step: port data: {e}");
+            present::failed();
+        }
+    }
     // The sound's banks load on the second core while the game boots.
     #[cfg(target_os = "vita")]
     let banks = sound::load(DISC);

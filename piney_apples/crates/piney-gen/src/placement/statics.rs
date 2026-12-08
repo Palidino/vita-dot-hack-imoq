@@ -213,8 +213,17 @@ fn scene_sets(p: &Program) -> Result<Vec<(String, Vec<String>)>, String> {
 /// {table: [member stems holding every object it names]}, for `named`
 /// ([(table, [object])]).
 fn scenes_for(named: &[(String, Vec<String>)], v: Vol) -> Result<Vec<Vec<String>>, String> {
-    let data = crate::source::read(v, "DATA/DATA.BIN")?;
-    let archive = piney_data::archive::Archive::new(data).map_err(|e| e.to_string())?;
+    // From a disc image a member at a time (the archive whole is 200 MB,
+    // more than a Vita has); from an extracted disc, read whole.
+    let archive = match crate::source::disc(v) {
+        Some(d) => {
+            let mut iso = piney_data::iso::Iso::open(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+            let (at, len) = iso.span("DATA/DATA.BIN").map_err(|e| format!("{}: DATA/DATA.BIN: {e}", d.display()))?;
+            piney_data::archive::Archive::open_image(&d, at, len)
+        }
+        None => piney_data::archive::Archive::new(crate::source::read(v, "DATA/DATA.BIN")?),
+    }
+    .map_err(|e| e.to_string())?;
     let mut found = vec![Vec::new(); named.len()];
     for m in archive.members() {
         let Ok(bytes) = archive.inflate(m) else { continue };
