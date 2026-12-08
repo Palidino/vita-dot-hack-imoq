@@ -19,7 +19,14 @@
 //!
 //! Not drawn yet (counted in [`Batch::skipped`]): primitives textured from the
 //! frame buffer itself (the blurs and screen transitions) and the shadow
-//! pass. Fog is not applied.
+//! pass. Models carry their fog ([`MeshDraw::fog`]) for the GPU to apply;
+//! primitives' fog is not applied. A model textured with the frame
+//! point-sampled small (the towns' water, [`TexRef::SampledFrame`]) is a
+//! [`MeshDraw`] with [`MeshDraw::frame_uv`]: the drawing side copies the
+//! picture so far into a small texture ([`FRAME_COPY`]) and the vertex
+//! shader makes each vertex's screen point its texture coordinate, as
+//! `waterUVModifi2` does on the EE (which the step leaves out when
+//! `FRAME_TEXTURES_DRAWN` is off).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -127,6 +134,25 @@ pub struct GlBlend {
     pub constant: u8,
 }
 
+/// [`GlTex::key`] of the frame copy a [`MeshDraw::frame_uv`] draw samples
+/// (not in [`Batch::textures`]: the drawing side makes it).
+pub const FRAME_COPY: u64 = 0xf4a3_e000_c0b1_0001;
+
+/// A model drawn with the frame point-sampled into a small texture
+/// ([`TexRef::SampledFrame`]) and its screen points as texture coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameUv {
+    /// The copy's size over the frame (more across when the drawing side
+    /// draws wide: it keeps this grid's spacing).
+    pub width: u16,
+    pub height: u16,
+    /// Copy the picture so far before drawing (the model's first mmat: the
+    /// game copies once a command).
+    pub copy: bool,
+    /// The texture's alpha ignored (`use_alpha` off).
+    pub opaque: bool,
+}
+
 /// A texture as a draw uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlTex {
@@ -212,6 +238,27 @@ pub struct MeshDraw {
     /// The texture function, None untextured; the blend's fixed alpha.
     pub func: Option<TexFunc>,
     pub fixed: Option<u8>,
+    /// The GS fog: F at a vertex is `trunc(clamp(clamp(b + a w, min,
+    /// max), 0, 255))` (a constant fog's a = 0, min = max = F), as
+    /// [a, b, min, max]; and FOGCOL / 255, alpha 1 with fog, 0 without.
+    pub fog: [f32; 4],
+    pub fog_colour: [f32; 4],
+    /// Textured from the frame copy ([`FRAME_COPY`]) at the screen points.
+    pub frame_uv: Option<FrameUv>,
+}
+
+/// A model's fog as [`MeshDraw::fog`] and [`MeshDraw::fog_colour`] give it:
+/// its constant fog, else its depth fog, else none.
+fn mesh_fog(m: &ModelDraw) -> ([f32; 4], [f32; 4]) {
+    let col = |c: [u8; 3]| [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 1.0];
+    match (m.fog, m.depth_fog) {
+        (Some(f), _) => {
+            let f_ = f32::from(f.f);
+            ([0.0, f_, f_, f_], col(f.colour))
+        }
+        (None, Some(d)) => ([d.a, d.b, d.min, d.max], col(d.colour)),
+        (None, None) => ([0.0, 255.0, 255.0, 255.0], [0.0; 4]),
+    }
 }
 
 /// A [`MeshDraw`]'s stored vertex: model-space position (as VU1 gets it),
@@ -417,6 +464,49 @@ impl MeshDraw {
     }
 }
 
+/// Whether every vertex of `mm` (model space as [`MeshDraw::vertices`]
+/// stores it, through `matrix` to homogeneous frame pixels) is outside one
+/// plane of the view: behind the camera, or past a side of the frame (a
+/// quarter of the frame's width spare at the sides for a wide window). Its
+/// bounding box's corners are tested, in homogeneous coordinates.
+fn off_screen(
+    model: &piney_data::model::Model,
+    mm: &piney_data::model::Mmat,
+    bone: bool,
+    matrix: Mat4,
+    width: f32,
+    height: f32,
+) -> bool {
+    let Some(first) = mm.positions.first() else { return true };
+    let (mut lo, mut hi) = (*first, *first);
+    for p in &mm.positions {
+        for c in 0..3 {
+            lo[c] = lo[c].min(p[c]);
+            hi[c] = hi[c].max(p[c]);
+        }
+    }
+    let body = model.body_scale();
+    let at = |p: [i16; 3]| {
+        if bone { piney_data::model::Model::body_position_at(body, p) } else { model.position(p) }
+    };
+    let spare = width / 4.0;
+    let mut sides = [true; 5];
+    for k in 0..8 {
+        let p = [if k & 1 == 0 { lo[0] } else { hi[0] }, if k & 2 == 0 { lo[1] } else { hi[1] }, if k & 4 == 0 {
+            lo[2]
+        } else {
+            hi[2]
+        }];
+        let q = matrix * at(p).extend(1.0);
+        sides[0] &= q.x + spare * q.w < 0.0;
+        sides[1] &= (width + spare) * q.w - q.x < 0.0;
+        sides[2] &= q.y < 0.0;
+        sides[3] &= height * q.w - q.y < 0.0;
+        sides[4] &= q.w <= 0.0;
+    }
+    sides.iter().any(|&s| s)
+}
+
 /// Where a texture's texels come from.
 pub enum Src<'a> {
     /// A CCS texture with its palette, already read ([`Assets`]).
@@ -565,6 +655,9 @@ pub fn file_meshes(assets: &mut Assets, stem: &str) -> Vec<MeshDraw> {
                 height: 1.0,
                 func: None,
                 fixed: None,
+                fog: [0.0, 255.0, 255.0, 255.0],
+                fog_colour: [0.0; 4],
+                frame_uv: None,
             });
         }
     }
@@ -878,16 +971,25 @@ impl<'a> Builder<'a> {
     fn model(&mut self, m: &ModelDraw, assets: &mut Assets) {
         let Some(file) = assets.file(&m.file) else { return };
         let Some(stored) = file.models.get(&m.model).cloned() else { return };
-        // A model drawn with the frame buffer as its texture (water) is
-        // not drawn, as such prims are not.
+        // A model drawn with the frame point-sampled small (water) goes to
+        // the GPU ([`FrameUv`]); with another frame texture it is not drawn,
+        // as such prims are not.
+        let mut sampled = None;
         let swap = match m.edits.as_ref().and_then(|e| e.tex.as_ref()) {
             None => None,
             Some(TexRef::Ccs { file, texture, clut }) => Some((file.clone(), *texture, *clut)),
+            Some(&TexRef::SampledFrame { width, height })
+                if self.gpu_models && m.edits.as_ref().is_some_and(|e| e.z.is_empty() && e.rgb.is_empty()) =>
+            {
+                sampled = Some((width, height));
+                None
+            }
             Some(_) => {
                 self.batch.skipped += 1;
                 return;
             }
         };
+        let mut first_sampled = true;
         let to_screen = Mat4::from_cols_array_2d(&m.to_screen);
         let nodes: Vec<Mat4> = m.nodes.iter().map(Mat4::from_cols_array_2d).collect();
         // The texture coordinates the EE wrote over the model's.
@@ -914,9 +1016,10 @@ impl<'a> Builder<'a> {
         let mut to_object: Option<Mat4> = None;
         for md in &m.mmats {
             let Some(mm) = model.mmats.get(md.index as usize) else { continue };
-            let (tex_file, tex_ids) = match &swap {
-                Some((f, t, c)) => (f.as_str(), Some((*t, *c))),
-                None => (m.file.as_str(), assets.material_texture(&m.file, mm.material, m)),
+            let (tex_file, tex_ids) = match (&swap, sampled) {
+                (_, Some(_)) => (m.file.as_str(), None),
+                (Some((f, t, c)), _) => (f.as_str(), Some((*t, *c))),
+                (None, _) => (m.file.as_str(), assets.material_texture(&m.file, mm.material, m)),
             };
             let img = tex_ids.and_then(|(t, c)| assets.image(tex_file, t, c));
             let tex_floor = img.as_ref().map(|i| i.floor);
@@ -932,6 +1035,10 @@ impl<'a> Builder<'a> {
                     })
                 }
                 _ => None,
+            };
+            let tex = match sampled {
+                Some(_) => Some(GlTex { key: FRAME_COPY, linear: m.tex.filter == Filter::Linear, clamp: true }),
+                None => tex,
             };
             let func = tex.map(|_| m.tex.func);
             let states = self.states(&m.state, tex, Some(md.alpha_ref));
@@ -953,7 +1060,7 @@ impl<'a> Builder<'a> {
             if self.gpu_models
                 && GPU_KINDS.load(Ordering::Relaxed) & kind_bit != 0
                 && morph.is_none_or(|m| m.is_some())
-                && m.edits.is_none()
+                && (m.edits.is_none() || sampled.is_some())
                 && !mm.triangles.is_empty()
                 && match mm.kind {
                     piney_data::model::Kind::Rigid | piney_data::model::Kind::Bone => {
@@ -971,6 +1078,14 @@ impl<'a> Builder<'a> {
             {
                 let bone = mm.kind == piney_data::model::Kind::Bone;
                 let skin = mm.kind == piney_data::model::Kind::Skin;
+                // The frame copy costs the GPU a scene break: none for a
+                // water mmat that is all off screen.
+                if sampled.is_some() && !mm.kind.eq(&piney_data::model::Kind::Skin) {
+                    let m4 = if bone { nodes.get(mm.slot.unwrap_or(0) as usize).copied().unwrap_or(to_screen) } else { to_screen };
+                    if off_screen(&stored, mm, bone, m4, self.width, self.height) {
+                        continue;
+                    }
+                }
                 let node = |slot: u32| nodes.get(slot as usize).copied().unwrap_or(to_screen);
                 let matrix = if bone { node(mm.slot.unwrap_or(0)) } else { to_screen };
                 let lit_bone = bone && m.lights.is_some();
@@ -1021,12 +1136,24 @@ impl<'a> Builder<'a> {
                     bones: skin_bones,
                     lights: m.lights,
                     alpha: md.alpha,
-                    uv_row: [f32::from(md.uv_row[0]) / 256.0, f32::from(md.uv_row[1]) / 256.0],
-                    uv_scale: [full.0 / size.0, full.1 / size.1],
+                    uv_row: if sampled.is_some() {
+                        [0.0; 2]
+                    } else {
+                        [f32::from(md.uv_row[0]) / 256.0, f32::from(md.uv_row[1]) / 256.0]
+                    },
+                    uv_scale: if sampled.is_some() { [1.0; 2] } else { [full.0 / size.0, full.1 / size.1] },
                     width: self.width,
                     height: self.height,
                     func,
                     fixed: fixed_alpha(&m.state),
+                    fog: mesh_fog(m).0,
+                    fog_colour: mesh_fog(m).1,
+                    frame_uv: sampled.map(|(width, height)| FrameUv {
+                        width,
+                        height,
+                        copy: std::mem::take(&mut first_sampled),
+                        opaque: !m.tex.use_alpha || fixed_alpha(&m.state).is_some(),
+                    }),
                 });
                 // An alpha test's failing pass ([`Builder::states`]' second)
                 // when no fragment can fail it: the least the vertex shader
@@ -1058,6 +1185,11 @@ impl<'a> Builder<'a> {
                 for st in &states[..passes] {
                     self.batch.draws.push(GlDraw { state: *st, first: 0, count: 0, mesh: Some(index) });
                 }
+                continue;
+            }
+            if sampled.is_some() {
+                // The frame's texture needs the GPU's copy.
+                self.batch.skipped += 1;
                 continue;
             }
             // What the EE wrote into this mmat's vertices.

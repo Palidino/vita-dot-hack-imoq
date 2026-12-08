@@ -63,6 +63,9 @@ const OPENING: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/opening" }
 /// by himself (`Session::new_game_in_town`; the stick held straight
 /// forward, as `examples/step_profile.rs` walks): for timing the town.
 /// Before [`OPENING`].
+/// Flag file: the screen written as raw 960 x 544 RGBA beside it at frames
+/// 300 and 600 (`shot-NNNNNN.rgba`; `screen capture` sees nothing once vitaGL draws).
+const SHOT: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/shot" } else { "/tmp/dothack-shot" };
 const TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/town" } else { "/tmp/dothack-town" };
 
 /// With this file there, The World is drawn 4:3 like the rest; without,
@@ -271,6 +274,23 @@ fn skip_undrawn() {
     piney_desktop::EXACT_DRAW_MATRICES.store(false, Relaxed);
 }
 
+/// The whole screen as drawn so far, written as `SHOT`'s `shot-NNNNNN.rgba`.
+fn shot(gpu: &gl_draw::Renderer, frame: u64) {
+    let (w, h) = (960, 544);
+    let rows = gpu.read(gl_draw::Viewport { x: 0, y: 0, w, h, wide: None });
+    let row = w as usize * 4;
+    let mut top_down: Vec<u8> = rows.chunks_exact(row).rev().flatten().copied().collect();
+    // The frame's alpha is the GS's, not coverage.
+    for px in top_down.chunks_exact_mut(4) {
+        px[3] = 0xff;
+    }
+    let path = format!("{}-{frame:06}.rgba", SHOT);
+    match std::fs::write(&path, top_down) {
+        Ok(()) => println!("vita-step: wrote {path}; frame copies so far {}", gpu.frame_copies),
+        Err(e) => println!("vita-step: {path}: {e}"),
+    }
+}
+
 fn main() {
     // SAFETY: before any other thread starts.
     unsafe { std::env::set_var("PINEY_HOME", PINEY_HOME) };
@@ -359,6 +379,7 @@ fn main() {
     let walk = Path::new(TOWN).exists();
     let mut frame_no = 0u64;
     let mut checked = false;
+    let mut copies_before = 0;
     loop {
         let raw = present::poll();
         if raw.buttons.bits() & QUIT.bits() == QUIT.bits() {
@@ -445,6 +466,9 @@ fn main() {
             tris = batch.verts.len() / 3;
             let (g0, built0) = (gpu.times, gpu.built());
             gpu.draw(&batch, if wide && session.in_area() { present::wide_view() } else { view });
+            if (frame_no + 1) % 300 == 0 && frame_no < 600 && Path::new(SHOT).exists() {
+                shot(&gpu, frame_no + 1);
+            }
             if t2.elapsed().as_secs_f64() > 0.010 && frame_no > SETTLE_FRAMES && slow_gl < 12 {
                 slow_gl += 1;
                 let (g, built) = (gpu.times, gpu.built());
@@ -523,8 +547,9 @@ fn main() {
             let warm = w0.elapsed().as_secs_f64() * 1000.0;
             let _ = assets.take_load_time();
             println!(
-                "{} | warm batch {warm:.1} ms | textures {} ({} MB) | meshes {} ({} MB) | small blocks {} MB | {}",
+                "{} | warm batch {warm:.1} ms | frame copies {} | textures {} ({} MB) | meshes {} ({} MB) | small blocks {} MB | {}",
                 stats.line(),
+                gpu.frame_copies - copies_before,
                 gpu.texture_count(),
                 gpu.texture_bytes() >> 20,
                 gpu.mesh_count(),
@@ -542,6 +567,7 @@ fn main() {
                 );
             }
             sound_main = std::time::Duration::ZERO;
+            copies_before = gpu.frame_copies;
             #[cfg(target_os = "vita")]
             {
                 let (heap, user) = free_memory();

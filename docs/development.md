@@ -71,6 +71,7 @@ ones not in use somewhere else (`ux0:data/dothack/flags/`).
 | `narrow` | The World in 4:3 instead of widescreen |
 | `opening` | Boot straight into the Mac Anu opening cutscene |
 | `town` | Boot into Mac Anu with Kite running forward (a repeatable walk for timing) |
+| `shot` | Write the screen as raw 960 x 544 RGBA to `ux0:data/dothack/shot-000300.rgba` and `-000600.rgba` (`screen capture` sees nothing once vitaGL draws); `ffmpeg -f rawvideo -pix_fmt rgba -s 960x544 -i shot-000300.rgba shot.png` |
 | `bench` | At boot, time plain operations and 150 opening frames; per-frame profiling lines; draw one frame of each model kind on the GPU and the CPU and print the pixels that differ |
 
 ## Checks on the host
@@ -104,6 +105,13 @@ Homebrew on macOS).
 - vitaGL's GLSL `int()` rounds rather than truncates: use `int(floor(x))`.
 - vitaGL crashed linking a fragment shader that took `floor` of a varying
   for texel coordinates.
+- A mid-frame copy of the picture (the towns' water) is a vitaGL
+  `glBlitFramebuffer`, which ends the GPU scene. GXM drops the depth
+  buffer at a scene's end unless told to store it and load it in the
+  next scene (`gl_draw::keep_depth`); without that every depth-tested draw
+  after the copy disappeared.
+- A fragment shader with `discard` turns off the GPU's hidden-surface
+  removal: the model shaders come in a variant without the alpha test.
 - `sceAudioOutOutput` plays from the buffer it was handed after it
   returns: alternate two buffers.
 - Floating-point dependency chains are 50-75x slower than on a desktop

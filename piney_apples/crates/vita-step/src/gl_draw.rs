@@ -10,12 +10,21 @@
 //! and past [`BUDGET`] bytes the least recently drawn go first. A movie's
 //! frames are uploads with keys of their own (one ~0.9 MB texture a frame),
 //! which filled the Vita's video memory in a few seconds and stalled vitaGL.
+//!
+//! A model textured with the frame point-sampled small (the water,
+//! `FrameUv`) is drawn after the picture so far is copied into a small
+//! texture with glBlitFramebuffer (nearest: each texel the pixel at its
+//! centre, as the GS's copy). vitaGL does that blit as a GPU draw, ending
+//! the scene there; GXM keeps the depth buffer across a scene's end only
+//! when told to, so a frame that copies stores it in the scene before the
+//! copy and loads it in the scene after ([`keep_depth`]); without them the
+//! rest of the frame's depth-tested draws failed on the console.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use piney_desktop::soft::batch::{Batch, Equation, Factor, GlBlend, GlState, GlVertex};
+use piney_desktop::soft::batch::{Batch, Equation, FRAME_COPY, Factor, GlBlend, GlState, GlVertex};
 use piney_draw::{Compare, ZTest};
 
 #[path = "gl_models.rs"]
@@ -72,7 +81,54 @@ unsafe extern "C" {
     fn glColorPointer(size: i32, ty: u32, stride: i32, ptr: *const c_void);
     fn glDrawArrays(mode: u32, first: i32, count: i32);
     fn glDisableClientState(array: u32);
+    fn glGenFramebuffers(n: i32, ids: *mut u32);
+    fn glBindFramebuffer(target: u32, id: u32);
+    fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, texture: u32, level: i32);
+    fn glBlitFramebuffer(
+        sx0: i32,
+        sy0: i32,
+        sx1: i32,
+        sy1: i32,
+        dx0: i32,
+        dy0: i32,
+        dx1: i32,
+        dy1: i32,
+        mask: u32,
+        filter: u32,
+    );
 }
+
+#[cfg(target_os = "vita")]
+unsafe extern "C" {
+    /// vitaGL's screen depth/stencil surface (a `SceGxmDepthStencilSurface`).
+    static mut gxm_depth_stencil_surface: [u8; 0];
+    fn sceGxmDepthStencilSurfaceSetForceLoadMode(surface: *mut c_void, mode: u32);
+    fn sceGxmDepthStencilSurfaceSetForceStoreMode(surface: *mut c_void, mode: u32);
+}
+
+/// Whether the screen's depth and stencil are read in at a scene's start
+/// (`load`) and written out at its end (`store`), or kept on the chip only
+/// (GXM's default). GXM takes the surface's modes as a scene begins: set
+/// before the call that begins one (vitaGL's clear, or the first draw after
+/// a blit).
+#[cfg(target_os = "vita")]
+unsafe fn keep_depth(load: bool, store: bool) {
+    // SAFETY: vitaGL's surface, made at vglInit and kept.
+    unsafe {
+        let surface = (&raw mut gxm_depth_stencil_surface).cast::<c_void>();
+        sceGxmDepthStencilSurfaceSetForceLoadMode(surface, if load { 2 } else { 0 });
+        sceGxmDepthStencilSurfaceSetForceStoreMode(surface, if store { 4 } else { 0 });
+    }
+}
+
+/// Mesa keeps a framebuffer's depth whatever is bound.
+#[cfg(not(target_os = "vita"))]
+unsafe fn keep_depth(_load: bool, _store: bool) {}
+
+const GL_FRAMEBUFFER: u32 = 0x8D40;
+const GL_READ_FRAMEBUFFER: u32 = 0x8CA8;
+const GL_DRAW_FRAMEBUFFER: u32 = 0x8CA9;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
 
 const GL_TRIANGLES: u32 = 0x0004;
 const GL_NEVER: u32 = 0x0200;
@@ -174,6 +230,12 @@ pub struct Renderer {
     pub profile: bool,
     /// The batch's vertices with x scaled for a wide view.
     wide_verts: Vec<GlVertex>,
+    /// The frame copy `FrameUv` draws sample: texture, framebuffer, size.
+    frame_copy: Option<(u32, u32, i32, i32)>,
+    /// Frame copies made so far.
+    pub frame_copies: u64,
+    /// What [`keep_depth`] was last set to.
+    keeping_depth: (bool, bool),
 }
 
 /// [`Renderer::times`].
@@ -297,6 +359,10 @@ impl Renderer {
         // to memory that outlives the call (the batch's vertices, a
         // texture's texels).
         unsafe {
+            // Before the clear, which begins the frame's first scene: stored
+            // when the frame copies.
+            let copies = b.meshes.iter().any(|m| m.frame_uv.is_some_and(|f| f.copy));
+            self.keep_depth(false, copies);
             glMatrixMode(GL_PROJECTION);
             glLoadIdentity();
             glMatrixMode(GL_MODELVIEW);
@@ -367,7 +433,27 @@ impl Renderer {
                 clock = now;
             };
             lap(&mut self.times.setup);
+            let mut copied = None;
             for d in &b.draws {
+                if let Some(i) = d.mesh
+                    && let Some(f) = b.meshes[i].frame_uv
+                    && f.copy
+                    && copied != Some(i)
+                {
+                    copied = Some(i);
+                    if in_models {
+                        self.models.end();
+                        glEnableClientState(GL_VERTEX_ARRAY);
+                        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                        glEnableClientState(GL_COLOR_ARRAY);
+                        in_models = false;
+                    }
+                    // Another copy later this frame needs the depth stored
+                    // again.
+                    let more = b.meshes[i + 1..].iter().any(|m| m.frame_uv.is_some_and(|f| f.copy));
+                    self.copy_frame(f, (wx, wy, ww, wh), view, more);
+                    self.last = None;
+                }
                 self.set(&d.state, b, view);
                 lap(&mut self.times.state);
                 match d.mesh {
@@ -405,6 +491,64 @@ impl Renderer {
         }
         self.evict();
         self.models.evict();
+    }
+
+    /// The window (`x, y, w, h`) point-sampled into the frame copy: `f`'s
+    /// size over the frame, more across for a wide window. GL left as the
+    /// frame's drawing had it but for the state `set` tracks.
+    unsafe fn copy_frame(
+        &mut self,
+        f: piney_desktop::soft::batch::FrameUv,
+        window: (i32, i32, i32, i32),
+        view: Viewport,
+        more: bool,
+    ) {
+        let (wx, wy, ww, wh) = window;
+        let cw = ((f32::from(f.width.max(1)) * ww as f32 / view.w.max(1) as f32).round() as i32).max(1);
+        let ch = i32::from(f.height.max(1));
+        // SAFETY: as in `draw`.
+        unsafe {
+            if self.frame_copy.is_none_or(|c| (c.2, c.3) != (cw, ch)) {
+                let (mut tex, mut fbo) = (0, 0);
+                if let Some((t, _, _, _)) = self.frame_copy {
+                    tex = t;
+                } else {
+                    glGenTextures(1, &mut tex);
+                }
+                glBindTexture(GL_TEXTURE_2D, tex);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as i32, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, std::ptr::null());
+                match self.frame_copy {
+                    Some((_, b, _, _)) => fbo = b,
+                    None => glGenFramebuffers(1, &mut fbo),
+                }
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                self.frame_copy = Some((tex, fbo, cw, ch));
+            }
+            let Some((_, fbo, _, _)) = self.frame_copy else { return };
+            // The scene after the blit reads the depth back (and stores it,
+            // should the frame copy again).
+            glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+            glBlitFramebuffer(wx, wy, wx + ww, wy + wh, 0, 0, cw, ch, GL_COLOR_BUFFER_BIT, GL_NEAREST as u32);
+            self.keep_depth(true, more);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(wx, wy, ww, wh);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(wx, wy, ww, wh);
+        }
+        self.frame_copies += 1;
+    }
+
+    /// [`keep_depth`] where it changes.
+    unsafe fn keep_depth(&mut self, load: bool, store: bool) {
+        if self.keeping_depth != (load, store) {
+            // SAFETY: the caller's context.
+            unsafe { keep_depth(load, store) };
+            self.keeping_depth = (load, store);
+        }
     }
 
     /// Every texture the batch names that is not on the GPU yet.
@@ -458,7 +602,16 @@ impl Renderer {
                 match s.tex {
                     Some(t) => {
                         glEnable(GL_TEXTURE_2D);
-                        if let Some(entry) = self.textures.get_mut(&t.key) {
+                        if t.key == FRAME_COPY {
+                            if let Some((tex, ..)) = self.frame_copy {
+                                glBindTexture(GL_TEXTURE_2D, tex);
+                                let f = if t.linear { GL_LINEAR } else { GL_NEAREST };
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                            }
+                        } else if let Some(entry) = self.textures.get_mut(&t.key) {
                             glBindTexture(GL_TEXTURE_2D, entry.0);
                             if entry.1 != Some((t.linear, t.clamp)) {
                                 let f = if t.linear { GL_LINEAR } else { GL_NEAREST };

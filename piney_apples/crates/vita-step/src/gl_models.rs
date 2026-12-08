@@ -60,6 +60,11 @@ const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_UNSIGNED_SHORT: u32 = 0x1403;
 const GL_TRIANGLES: u32 = 0x0004;
 
+/// Whether the frame copy ([`super::Renderer`]'s, for
+/// [`piney_desktop::soft::batch::FrameUv`] draws) holds the window's rows
+/// bottom up, as GL keeps a framebuffer.
+pub const FRAME_COPY_FLIPPED: bool = true;
+
 /// Vertex and index bytes kept before the least recently drawn go.
 pub const BUDGET: usize = 24 << 20;
 
@@ -76,11 +81,16 @@ uniform vec3 u_ambient;
 uniform vec4 u_uv;
 uniform vec4 u_screen;
 uniform float u_wide;
+uniform vec4 u_fog;
+uniform vec4 u_frame;
 varying vec4 v_colour;
 varying vec2 v_uv;
+varying float v_fog;
 void finish(vec4 q, vec3 n) {
     q.z = q.z * 16.0;
     float w = q.w;
+    // The GS fog's F at this vertex (VU1's, truncated), interpolated.
+    v_fog = floor(clamp(clamp(u_fog.y + u_fog.x * w, u_fog.z, u_fog.w), 0.0, 255.0));
     float x = (q.x + 0.5 * w) / u_screen.x - w;
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
@@ -108,6 +118,14 @@ void finish(vec4 q, vec3 n) {
     }
     v_colour = vec4(rgb, alpha) / 255.0;
     v_uv = (a_uv + u_uv.xy) * u_uv.zw;
+    if (u_frame.x > 0.5) {
+        // waterUVModifi2: the vertex's whole pixel as a fraction of the
+        // frame, 1/256 steps (fptoui: 0 below 0); then into the copy, which
+        // spans the window (u_frame.y, .z) and may be stored bottom up (.w).
+        vec2 px = max(floor(q.xy / w), vec2(0.0));
+        vec2 f = floor(256.0 * px / (2.0 * u_screen.xy)) / 256.0;
+        v_uv = vec2(f.x * u_frame.y + u_frame.z, u_frame.w > 0.5 ? 1.0 - f.y : f.y);
+    }
 }
 ";
 
@@ -182,13 +200,25 @@ void main() {
 const FRAGMENT: &str = r"
 uniform sampler2D u_tex;
 uniform vec4 u_frag;
+uniform vec4 u_fogcol;
 varying vec4 v_colour;
 varying vec2 v_uv;
+varying float v_fog;
 void main() {
     vec4 c = v_colour;
     if (u_frag.x > 0.5) {
-        c = c * texture2D(u_tex, v_uv);
+        vec4 t = texture2D(u_tex, v_uv);
+        if (u_frag.w > 0.5) {
+            t.a = 1.0;
+        }
+        c = c * t;
     }
+    if (u_fogcol.w > 0.5) {
+        // The GS fog stage: (C F + FOGCOL (0xff - F)) >> 8.
+        float f = floor(v_fog + 0.001);
+        c.rgb = (min(c.rgb, vec3(1.0)) * f + u_fogcol.rgb * (255.0 - f)) / 256.0;
+    }
+    // TEST
     float a = floor(c.a * 255.0 + 0.5);
     float m = u_frag.y;
     float r = u_frag.z;
@@ -205,6 +235,7 @@ void main() {
     if (fail) {
         discard;
     }
+    // END TEST
     gl_FragColor = c;
 }
 ";
@@ -238,6 +269,9 @@ struct Program {
     wide: i32,
     tex: i32,
     frag: i32,
+    fog: i32,
+    fogcol: i32,
+    frame: i32,
     /// What its uniforms were last set to (NaN before the first): GL
     /// keeps a program's uniforms, so a value already there is not sent
     /// again (each call costs on vitaGL).
@@ -255,6 +289,9 @@ struct Uniforms {
     screen: [f32; 4],
     wide: [f32; 1],
     frag: [f32; 4],
+    fog: [f32; 4],
+    fogcol: [f32; 4],
+    frame: [f32; 4],
     tex: bool,
 }
 
@@ -269,6 +306,9 @@ impl Default for Uniforms {
             screen: [f32::NAN; 4],
             wide: [f32::NAN; 1],
             frag: [f32::NAN; 4],
+            fog: [f32::NAN; 4],
+            fogcol: [f32::NAN; 4],
+            frame: [f32::NAN; 4],
             tex: false,
         }
     }
@@ -302,7 +342,7 @@ struct Mesh {
 pub struct Models {
     /// None before the first try; Some(None) when the shaders did not build.
     /// The rigid/bone program, then the skin one.
-    program: Option<Option<(Program, Vec<Program>)>>,
+    program: Option<Option<(Pair, Vec<Pair>)>>,
     /// Which of the skin programs draws ([`SKIN_VARIANTS`]).
     pub skin_variant: usize,
     meshes: HashMap<u64, Mesh>,
@@ -347,10 +387,25 @@ fn log(id: u32, program: bool) -> String {
 /// attribute indices). The first is the one drawn.
 pub const SKIN_VARIANTS: &[(&str, &[(&str, &str)], u32, u32)] = &[("as is", &[], A_P1, A_N1)];
 
+/// [`FRAGMENT`] without its alpha test: no `discard`, which on the Vita's
+/// GPU turns off hidden-surface removal for every draw with the shader.
+fn fragment_plain() -> String {
+    let (a, rest) = FRAGMENT.split_once("    // TEST\n").expect("FRAGMENT's test");
+    let (_, b) = rest.split_once("    // END TEST\n").expect("FRAGMENT's test");
+    format!("{a}{b}")
+}
+
+/// Each program with and without the alpha test ([`fragment_plain`]).
+type Pair = [Program; 2];
+
 /// Both programs (the skin's every variant), or why one did not build.
-fn build() -> Result<(Program, Vec<Program>), String> {
+fn build() -> Result<(Pair, Vec<Pair>), String> {
+    let plain = fragment_plain();
+    let pair = |vertex: &str, attributes: &[(u32, &std::ffi::CStr)]| -> Result<Pair, String> {
+        Ok([program(vertex, attributes, FRAGMENT)?, program(vertex, attributes, &plain)?])
+    };
     let rigid =
-        program(VERTEX_RIGID, &[(A_POS, c"a_pos"), (A_NORMAL, c"a_normal"), (A_P1, c"a_morph"), (A_N1, c"a_morph2")])?;
+        pair(VERTEX_RIGID, &[(A_POS, c"a_pos"), (A_NORMAL, c"a_normal"), (A_P1, c"a_morph"), (A_N1, c"a_morph2")])?;
     let mut skins = Vec::new();
     for &(name, edits, p1, n1) in SKIN_VARIANTS {
         let mut src = VERTEX_SKIN.to_string();
@@ -360,17 +415,19 @@ fn build() -> Result<(Program, Vec<Program>), String> {
             }
             src = src.replace(a, b);
         }
-        let mut p = program(&src, &[(A_POS, c"a_p0"), (A_NORMAL, c"a_n0"), (p1, c"a_p1"), (n1, c"a_n1")])
+        let mut p = pair(&src, &[(A_POS, c"a_p0"), (A_NORMAL, c"a_n0"), (p1, c"a_p1"), (n1, c"a_n1")])
             .map_err(|e| format!("skin variant {name}: {e}"))?;
-        (p.p1, p.n1) = (p1, n1);
+        for q in &mut p {
+            (q.p1, q.n1) = (p1, n1);
+        }
         skins.push(p);
     }
     Ok((rigid, skins))
 }
 
 /// A program of `vertex` (with [`VERTEX_COMMON`] before it) and
-/// [`FRAGMENT`], its own attributes at `attributes`.
-fn program(vertex: &str, attributes: &[(u32, &std::ffi::CStr)]) -> Result<Program, String> {
+/// `fragment`, its own attributes at `attributes`.
+fn program(vertex: &str, attributes: &[(u32, &std::ffi::CStr)], fragment: &str) -> Result<Program, String> {
     // Desktop GL (the Mac's probes) wants a version; vitaGL's translator
     // takes the source as it is.
     let prefix = if cfg!(target_os = "vita") { "" } else { "#version 120\n" };
@@ -390,7 +447,7 @@ fn program(vertex: &str, attributes: &[(u32, &std::ffi::CStr)]) -> Result<Progra
             Ok(s)
         };
         let vs = compile(GL_VERTEX_SHADER, &format!("{VERTEX_COMMON}{vertex}"))?;
-        let fs = compile(GL_FRAGMENT_SHADER, FRAGMENT)?;
+        let fs = compile(GL_FRAGMENT_SHADER, fragment)?;
         let id = glCreateProgram();
         glAttachShader(id, vs);
         glAttachShader(id, fs);
@@ -424,6 +481,9 @@ fn program(vertex: &str, attributes: &[(u32, &std::ffi::CStr)]) -> Result<Progra
             wide: u(c"u_wide"),
             tex: u(c"u_tex"),
             frag: u(c"u_frag"),
+            fog: u(c"u_fog"),
+            fogcol: u(c"u_fogcol"),
+            frame: u(c"u_frame"),
         })
     }
 }
@@ -513,7 +573,9 @@ impl Models {
             let Some(Some((rigid, skins))) = &mut self.program else { return };
             let skinned = m.is_skin();
             let variant = self.skin_variant.min(skins.len() - 1);
-            let p = if skinned { &mut skins[variant] } else { rigid };
+            // The plain fragment shader where no fragment can fail.
+            let slot = usize::from(alpha_test.is_none_or(|(c, _)| c == Compare::Always));
+            let p = if skinned { &mut skins[variant][slot] } else { &mut rigid[slot] };
             let new_program = self.current_program != p.id;
             if new_program {
                 glUseProgram(p.id);
@@ -588,6 +650,19 @@ impl Models {
                 if changed(&mut u.wide, [self.wide]) {
                     glUniform1f(p.wide, self.wide);
                 }
+                if changed(&mut u.fog, m.fog) {
+                    glUniform4fv(p.fog, 1, u.fog.as_ptr());
+                }
+                if changed(&mut u.fogcol, m.fog_colour) {
+                    glUniform4fv(p.fogcol, 1, u.fogcol.as_ptr());
+                }
+                let frame = match m.frame_uv {
+                    Some(_) => [1.0, self.wide, (1.0 - self.wide) / 2.0, f32::from(u8::from(FRAME_COPY_FLIPPED))],
+                    None => [0.0; 4],
+                };
+                if changed(&mut u.frame, frame) {
+                    glUniform4fv(p.frame, 1, u.frame.as_ptr());
+                }
                 if !u.tex {
                     glUniform1i(p.tex, 0);
                     u.tex = true;
@@ -641,7 +716,8 @@ impl Models {
                 }
             }
             let (mode, reference) = alpha_test.map_or((0.0, 0.0), |(c, r)| (alpha_mode(c), f32::from(r)));
-            if changed(&mut p.last.frag, [f32::from(u8::from(textured)), mode, reference, 0.0]) {
+            let opaque = m.frame_uv.is_some_and(|f| f.opaque);
+            if changed(&mut p.last.frag, [f32::from(u8::from(textured)), mode, reference, f32::from(u8::from(opaque))]) {
                 glUniform4fv(p.frag, 1, p.last.frag.as_ptr());
             }
             glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, std::ptr::null());

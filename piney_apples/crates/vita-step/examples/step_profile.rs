@@ -34,6 +34,14 @@ fn main() {
         piney_desktop::FRAME_TEXTURES_DRAWN.store(false, Relaxed);
         piney_desktop::EXACT_DRAW_MATRICES.store(false, Relaxed);
     }
+    // `shadows` after `skip`: the shadow volumes made again, for their cost.
+    if rest.iter().any(|a| a == "shadows") {
+        piney_desktop::SHADOWS_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    // `water` after `skip`: the frame-textured water's texture coordinates.
+    if rest.iter().any(|a| a == "water") {
+        piney_desktop::FRAME_TEXTURES_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     piney_build::image_data(&disc).unwrap_or_else(|e| panic!("port data: {e}"));
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");

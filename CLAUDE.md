@@ -235,3 +235,18 @@ cloned beside the repo (gitignored).
   `Program::from_elf`), and `statics` scans DATA.BIN from the image a
   member at a time. The 31 files are byte-identical to before, made on
   the Mac or the Vita. It takes 74 s on the Vita, behind the splash.
+- Fog and water (2026-12-08): models carry the GS fog (`MeshDraw::fog`,
+  applied in gl_models' shaders). The towns' water (`TexRef::SampledFrame`)
+  is a `MeshDraw` with `frame_uv`: gl_draw blits the picture so far into a
+  ~128 x 128 texture (`FRAME_COPY`, nearest) and the vertex shader makes
+  each vertex's screen point its texture coordinate (`waterUVModifi2`'s
+  work; the step still skips it, `FRAME_TEXTURES_DRAWN` off). vitaGL's blit
+  ends the GXM scene: the screen's depth is stored before and loaded after
+  (`keep_depth`, GXM force store/load on vitaGL's
+  `gxm_depth_stencil_surface`), or everything after vanished. Cost in the
+  town walk's first 300 frames: 29.1 fps without water -> 28.0 (the GPU is
+  the limit there; "missed blank" frames). The rest of the walk 29.6 / 30.
+  Field_probe matches the wgpu reference. `shot` flag file dumps the
+  screen (docs/development.md). Next: shadows (stencil volumes on the GPU),
+  then the blurs and transitions with the same frame copy.
+
