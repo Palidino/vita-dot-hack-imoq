@@ -139,6 +139,15 @@ the Vita runner is its crate `crates/vita-step`. README.md has the setup history
   - Bench digests now: batch `8f770effa6cc9be7`; portable verts
     `4f35885ccb2d11be` draws `5d4108eb7aaa8487` meshes `596dc5a1c4d8c200`
     buffers `1b59982223115b75`. GPU check: 0 pixels off.
+- Widescreen (2026-12-08): in The World (`Session::in_area`) vita-step
+  draws over the whole 960 x 544 (`present::wide_view`); the game still
+  runs 4:3 and sends geometry past the frame's sides (`examples/
+  wide_probe.rs`), the GL path keeps the frame's scale and stops clipping
+  at its edges. 2D keeps its shape in the middle except untextured pieces
+  spanning the frame (fades, flashes, bars), which span the screen.
+  Title, desktop and movies stay 4:3. `ux0:data/dothack/narrow` turns it
+  off. Town walk unchanged: 30 fps, gl 5.7 ms. Mode flag files not in use
+  are kept in `ux0:data/dothack/flags/`.
 
 ## Next
 
