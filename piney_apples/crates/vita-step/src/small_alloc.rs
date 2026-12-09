@@ -5,8 +5,8 @@
 //! come instead from a free list per size class, carved from 64 KB slabs
 //! taken from newlib and never given back (a class's freed blocks serve
 //! that class again); larger blocks go to newlib as before. One atomic
-//! spin lock guards the lists: the game runs on one thread, so it is never
-//! held by another.
+//! spin lock guards the lists: held for a few instructions, it is rarely
+//! contended (the game steps on one core while another draws).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::UnsafeCell;
@@ -65,8 +65,15 @@ impl SmallAlloc {
     }
 
     fn locked<T>(&self, f: impl FnOnce(&mut [*mut u8; CLASSES.len()]) -> T) -> T {
+        let mut spins = 0u32;
         while self.lock.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             std::hint::spin_loop();
+            spins += 1;
+            // The holder may be a thread of lower priority on this core,
+            // which a spin would never let run: a short sleep does.
+            if spins % 1024 == 0 {
+                std::thread::sleep(std::time::Duration::from_micros(1));
+            }
         }
         // SAFETY: the lock is held.
         let r = f(unsafe { &mut *self.free.get() });

@@ -112,7 +112,7 @@ pub struct Session {
     setup_mode: bool,
     /// The picture on screen: the last frame of The World the layers
     /// flipped to, held through a change of scene's fade.
-    shown: Option<std::rc::Rc<Frame>>,
+    shown: Option<std::sync::Arc<Frame>>,
     /// `ccLoadDisp`, put up as a scene's set-up loads its files, whether
     /// the set-up has reached that load (its event passes made) and whether
     /// the scene has started (`ccSnd.gameStart`).
@@ -156,7 +156,7 @@ pub struct Session {
     /// frame the screen last showed in a playing mode, which it holds.
     pause: Option<piney_demo::pause::Pause>,
     game_fade: piney_demo::fade::ScFade,
-    last_shown: Option<std::rc::Rc<Frame>>,
+    last_shown: Option<std::sync::Arc<Frame>>,
     /// Whether the caller hands each frame back once drawn
     /// ([`Session::return_frame`]), which `shown` and `last_shown` then
     /// keep rather than a copy; and which of them wait for this frame's.
@@ -1118,11 +1118,31 @@ impl Session {
         self.returns_frames = on;
     }
 
+    /// [`Mode::step`], the frame shared with what the session keeps of it
+    /// (the picture on screen for a scene change's fade, a pause's
+    /// picture) rather than copied or handed back: for a caller that draws
+    /// it on another thread while the next frame is stepped.
+    pub fn step_shared(&mut self, pad: &Pad) -> std::sync::Arc<Frame> {
+        let returns = std::mem::replace(&mut self.returns_frames, true);
+        let frame = Mode::step(self, pad);
+        self.returns_frames = returns;
+        let f = std::sync::Arc::new(frame);
+        if let Some((shown, last)) = self.keep.take() {
+            if shown {
+                self.shown = Some(f.clone());
+            }
+            if last {
+                self.last_shown = Some(f.clone());
+            }
+        }
+        f
+    }
+
     /// The frame [`Mode::step`] last returned, drawn and handed back (with
     /// [`Session::set_returns_frames`] on), unchanged.
     pub fn return_frame(&mut self, frame: Frame) {
         if let Some((shown, last)) = self.keep.take() {
-            let f = std::rc::Rc::new(frame);
+            let f = std::sync::Arc::new(frame);
             if shown {
                 self.shown = Some(f.clone());
             }
@@ -1531,7 +1551,7 @@ impl Session {
         // block, the church's nave).
         let mut frame = frame;
         if let Some(k) = self.leaving {
-            let held = self.shown.get_or_insert_with(|| std::rc::Rc::new(frame.clone()));
+            let held = self.shown.get_or_insert_with(|| std::sync::Arc::new(frame.clone()));
             frame = (**held).clone();
             let mut ctx = piney_desktop::anm::Ctx::new(piney_desktop::view::View::default());
             piney_desktop::fade::draw_on(
@@ -1560,7 +1580,7 @@ impl Session {
                 self.shown = None;
             } else {
                 let _prof = piney_data::prof::scope(piney_data::prof::FRAME_CLONE);
-                self.shown = Some(std::rc::Rc::new(frame.clone()));
+                self.shown = Some(std::sync::Arc::new(frame.clone()));
             }
         } else {
             self.shown = None;
@@ -1588,7 +1608,7 @@ impl Session {
             // it: one copy for both.
             self.last_shown = self.stage_playing().then(|| match &self.shown {
                 Some(s) if !drawn_over && self.leaving.is_none() && matches!(self.stage, Stage::Area(_)) => s.clone(),
-                _ => std::rc::Rc::new(frame.clone()),
+                _ => std::sync::Arc::new(frame.clone()),
             });
         }
         frame

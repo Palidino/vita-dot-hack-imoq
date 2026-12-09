@@ -309,3 +309,27 @@ cloned beside the repo (gitignored).
     the ambient particles, position wraps (`w2p` / `p2w`), camera angles
     and poses, spread thin. A field frame is ~32 ms of work, so a busier
     field may drop frames.
+- Game on its own core (2026-12-08): `crates/vita-step/src/game.rs`. The
+  session is made and stepped on a thread on core 2 (priority 150); the
+  main thread (vitaGL's, core 0) batches and draws frame N while frame
+  N + 1 is stepped. Frames cross shared (`Session::step_shared`: the
+  session's kept pictures are `Arc`s now) through a rendezvous channel;
+  the pad goes the other way through a mutex (one frame more of
+  latency). The sound's events go to the mixer from the game's thread.
+  While a movie plays the game's thread moves to core 0 (the decoder
+  needs core 2: with the step beside it the opening fell to 57 fps).
+  - Pacing: `present::swap` sets vitaGL's `eglSwapInterval` to the
+    game's frame rate. The old "swap, then wait rate - 1 blanks" held 30
+    only while a frame's work took over a blank: with the step off the
+    drawing thread the field ran 34-40 fps.
+  - The stats line's `gl` now includes waiting for the display queue;
+    `waiting for the step` is the drawing thread idle for a frame;
+    `by the clock` is frames over wall time (the summed frame times
+    leave out the stats' own pause). Over-budget counts the longer of
+    step and batch + gl.
+  - small_alloc's spin lock sleeps 1 us every 1,024 spins (a holder of
+    lower priority on the same core could otherwise never run).
+  - Field 14: 30.0 fps after loading, step 19 on its own core, batch 6.7
+    + gl ~7 on the other: ~14 ms of headroom on each side. Town walk
+    27.3 / 29.4 / 30.2 (was 27.1 / 29.5 / 30.0): its first stretch is
+    GPU-bound (missed blanks with the CPU idle). Opening 60.3 fps.

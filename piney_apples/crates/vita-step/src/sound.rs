@@ -55,6 +55,30 @@ pub fn on_core_2() {
     unsafe { sceKernelChangeThreadCpuAffinityMask(0, CORE_1 << 1) };
 }
 
+/// The calling thread moved to the third user core: the game's thread
+/// ([`crate::game`]), above the default priority.
+pub fn on_game_core() {
+    // SAFETY: the calling thread (0) changed.
+    unsafe {
+        sceKernelChangeThreadCpuAffinityMask(0, CORE_1 << 1);
+        sceKernelChangeThreadPriority(0, GAME_PRIORITY);
+    }
+}
+
+/// The game's thread moved to the drawing thread's core while a movie
+/// plays (`movie`), back to the third core after: the decoder needs ~27
+/// ms of the third core a picture (a picture every 33), and the step
+/// beside it there made it late (the opening at 57 fps). A movie's step
+/// and its drawing are short.
+pub fn game_core(movie: bool) {
+    let mask = if movie { CORE_1 >> 1 } else { CORE_1 << 1 };
+    // SAFETY: the calling thread (0) changed.
+    unsafe { sceKernelChangeThreadCpuAffinityMask(0, mask) };
+}
+
+/// The game's thread: below the mixer's, above the default user priority.
+const GAME_PRIORITY: i32 = 150;
+
 /// The calling thread moved to the mixer's core, below the mixer's
 /// priority (which always goes first) and above the default: the movie
 /// decoder's slice helper, in the mixer's spare time.
@@ -87,7 +111,9 @@ impl Sound {
     /// The port opened and the thread started rendering `audio`.
     pub fn start(audio: Audio) -> Result<Sound, String> {
         // SAFETY: a plain SceAudio call.
-        let port = unsafe { sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, GRAIN as i32, 48_000, SCE_AUDIO_OUT_MODE_STEREO) };
+        let port = unsafe {
+            sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, GRAIN as i32, 48_000, SCE_AUDIO_OUT_MODE_STEREO)
+        };
         if port < 0 {
             return Err(format!("sceAudioOutOpenPort: {port:#x}"));
         }

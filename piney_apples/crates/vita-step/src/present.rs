@@ -12,6 +12,7 @@ unsafe extern "C" {
     fn glClear(mask: u32);
     fn glClearColor(r: f32, g: f32, b: f32, a: f32);
     fn sceDisplayWaitVblankStart() -> i32;
+    fn eglSwapInterval(display: *mut core::ffi::c_void, interval: i32) -> u32;
     fn sceCtrlPeekBufferPositive(port: i32, pad: *mut u8, count: i32) -> i32;
     fn sceKernelExitProcess(code: i32) -> !;
     fn scePowerSetArmClockFrequency(mhz: i32) -> i32;
@@ -103,7 +104,17 @@ pub fn splash() {
         glBindTexture(GL_TEXTURE_2D, tex);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB as i32, SCREEN_W, SCREEN_H, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.as_ptr().cast());
+        glTexImage2D(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGB as i32,
+            SCREEN_W,
+            SCREEN_H,
+            0,
+            GL_RGB,
+            GL_UNSIGNED_BYTE,
+            rgb.as_ptr().cast(),
+        );
         glViewport(0, 0, SCREEN_W, SCREEN_H);
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
@@ -205,16 +216,25 @@ pub fn wide_view() -> crate::gl_draw::Viewport {
     crate::gl_draw::Viewport { wide: Some((SCREEN_W, SCREEN_H)), ..view() }
 }
 
-/// The frame shown; then `rate` vertical blanks in all
-/// (`ccSystem::frameRate`: 1, a game frame every blank; 2, every other),
-/// counting the one the swap waits on.
+/// The swap interval vitaGL's display queue was last given.
+static INTERVAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// The frame shown for `rate` vertical blanks at least
+/// (`ccSystem::frameRate`: 1, a game frame every blank; 2, every other).
+/// `vglSwapBuffers` queues the frame without waiting; vitaGL's display
+/// queue holds each frame `eglSwapInterval` blanks. (Waiting `rate - 1`
+/// blanks after each swap held 30 fps only while a frame's work took more
+/// than a blank: with the step on its own core it ran 34-40.)
 pub fn swap(rate: u32) {
-    // SAFETY: vitaGL and SceDisplay calls on the game's thread.
+    use std::sync::atomic::Ordering::Relaxed;
+    let rate = rate.max(1);
+    // SAFETY: vitaGL calls on the drawing thread (vitaGL ignores the
+    // display).
     unsafe {
-        vglSwapBuffers(0);
-        for _ in 1..rate.max(1) {
-            sceDisplayWaitVblankStart();
+        if INTERVAL.swap(rate, Relaxed) != rate {
+            eglSwapInterval(std::ptr::null_mut(), rate as i32);
         }
+        vglSwapBuffers(0);
     }
 }
 

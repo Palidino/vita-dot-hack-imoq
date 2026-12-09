@@ -18,13 +18,14 @@ use std::sync::Arc;
 use piney_data::archive::Archive;
 use piney_data::iso::Iso;
 use piney_desktop::soft::{self, Assets};
-use piney_game::{Event, Mode, Session};
-use piney_input::{Buttons, Pad};
+use piney_game::Session;
+use piney_input::Buttons;
 
 #[cfg(target_os = "vita")]
 mod aeabi_mem;
 mod bench;
 mod check;
+mod game;
 mod gl_draw;
 mod movie;
 mod present;
@@ -52,7 +53,7 @@ const PINEY_HOME: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/piney" 
 
 /// When this file is there, [`bench`] runs at start (its lines on the TTY)
 /// before the game.
-const BENCH: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/bench" } else { "/tmp/dothack-bench" };
+pub(crate) const BENCH: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/bench" } else { "/tmp/dothack-bench" };
 
 /// When this file is there, the game starts in the opening cutscene in Mac
 /// Anu (`Session::new_game_opening`), not at the logos: for timing The
@@ -105,7 +106,7 @@ const KEEP_IMAGES: usize = 384;
 pub static _newlib_heap_size_user: u32 = 192 << 20;
 
 /// Frames between the timing lines on stdout (the TTY vita-agent reads).
-const STATS_EVERY: u32 = 300;
+pub(crate) const STATS_EVERY: u32 = 300;
 
 /// What the last [`STATS_EVERY`] frames cost, in ms a frame.
 #[derive(Default)]
@@ -118,6 +119,8 @@ struct Stats {
     tris: usize,
     /// Of `batch`: reading files and textures that were not kept.
     load: f64,
+    /// The drawing thread waiting for the game's next frame.
+    wait: f64,
     /// Frames whose work (step, batch and GL, before the swap) took longer
     /// than their vertical blanks allow, and those that missed their vertical blank.
     over: u32,
@@ -149,7 +152,8 @@ impl Stats {
         rate: u32,
     ) {
         let (s, b, d) = (step.as_secs_f64(), batch.as_secs_f64(), draw.as_secs_f64());
-        let work = s + b + d;
+        // The step runs on its own core beside the batch and GL.
+        let work = s.max(b + d);
         let budget = f64::from(rate.max(1)) / 59.94;
         if work > budget {
             self.over += 1;
@@ -191,11 +195,12 @@ impl Stats {
         let n = f64::from(self.frames.max(1));
         let ms = |t: f64| t * 1000.0 / n;
         format!(
-            "vita-step: step {:.1} batch {:.1} (loads {:.1}) gl {:.1} frame {:.1} ms ({:.1} fps), {} tris",
+            "vita-step: step {:.1} batch {:.1} (loads {:.1}) gl {:.1} waiting for the step {:.1} frame {:.1} ms ({:.1} fps), {} tris",
             ms(self.step),
             ms(self.batch),
             ms(self.load),
             ms(self.draw),
+            ms(self.wait),
             ms(self.whole),
             n / self.whole.max(1e-9),
             self.tris / self.frames.max(1) as usize
@@ -225,7 +230,7 @@ const QUIT: Buttons = Buttons(Buttons::L1.0 | Buttons::R1.0 | Buttons::SELECT.0 
 /// ([`piney_desktop::EXACT_DRAW_MATRICES`]).
 /// The frame the stats windows start from: after the boot's and the first
 /// scene's set-up.
-const SETTLE_FRAMES: u64 = 20;
+pub(crate) const SETTLE_FRAMES: u64 = 20;
 
 /// What [`Ahead::make`] leaves of a frame's time: the frame times vary.
 const AHEAD_MARGIN: f64 = 0.006;
@@ -354,33 +359,16 @@ fn main() {
             present::failed();
         }
     }
-    // The sound's banks load on the second core while the game boots.
-    #[cfg(target_os = "vita")]
-    let banks = sound::load(DISC);
-    let (mut session, archive) = match boot(Path::new(DISC)) {
-        Ok(s) => s,
-        Err(e) => {
-            // No text on the screen yet: the reason goes to the TTY and the
-            // screen is red until START + SELECT.
-            eprintln!("vita-step: {e}");
-            present::failed();
-        }
-    };
-    // Each frame is handed back once drawn (no copy kept a frame).
-    session.set_returns_frames(true);
-    // The sound: its banks from the disc, rendered on the second core.
-    #[cfg(target_os = "vita")]
-    let sound = {
-        let t = std::time::Instant::now();
-        let s = banks.join().map_err(|_| "the loading thread panicked".to_string()).and_then(|r| r).and_then(sound::Sound::start);
-        match &s {
-            Ok(_) => println!("vita-step: sound on (waited {:.0} ms for the banks after boot)", t.elapsed().as_secs_f64() * 1e3),
-            Err(e) => println!("vita-step: no sound: {e}"),
-        }
-        s.ok()
-    };
-    // Time the game's thread spends handing the mixer its events, a window.
-    let mut sound_main = std::time::Duration::ZERO;
+    // The game on a thread of its own on the third core: it steps the
+    // next frame while this thread batches and draws the one before.
+    let view = present::view();
+    let wide = !Path::new(NARROW).exists();
+    // The field HUD's corner parts out to the screen's sides when The
+    // World is drawn wide: the window's extra width a side, in frame
+    // pixels.
+    let hud = if wide { 256.0 * (present::wide_view().wide_scale().recip() - 1.0) } else { 0.0 };
+    let pad_now = Arc::new(std::sync::Mutex::new(present::poll()));
+    let (archive, frames) = game::start(DISC, pad_now.clone(), hud);
     let mut assets = Assets::new(archive);
     let mut gpu = gl_draw::Renderer::default();
     let mut movie_gl = movie::MovieGl::default();
@@ -389,21 +377,20 @@ fn main() {
     // Rigid and bone models placed by the GPU's vertex shader when it built.
     let gpu_models = gpu.models_ready();
     println!("vita-step: models on the GPU: {gpu_models}");
-    let view = present::view();
-    let wide = !Path::new(NARROW).exists();
     println!("vita-step: widescreen in The World: {wide}");
     // Files whose meshes and textures were made ahead.
     let mut warmed = std::collections::HashSet::new();
     let mut ahead = Ahead::default();
-    let mut slow_steps = 0;
     let mut slow_gl = 0;
-    let mut pad = Pad::default();
     let mut stats = Stats::default();
     let walk = Path::new(TOWN).exists() || Path::new(FIELD).exists();
     let mut frame_no = 0u64;
     let mut checked = false;
     let mut copies_before = 0;
     let mut volumes_before = (0, 0, 0);
+    let mut title = String::new();
+    // When the stats window started, for its frames over the clock's time.
+    let mut window = std::time::Instant::now();
     loop {
         let raw = present::poll();
         if raw.buttons.bits() & QUIT.bits() == QUIT.bits() {
@@ -415,42 +402,19 @@ fn main() {
         } else {
             raw
         };
-        pad.read(&raw);
-        // The field HUD's corner parts out to the screen's sides when The
-        // World is drawn wide: the window's extra width a side, in frame
-        // pixels.
-        let hud = if wide && session.in_area() { 256.0 * (present::wide_view().wide_scale().recip() - 1.0) } else { 0.0 };
-        piney_desktop::HUD_WIDE.store(f32::to_bits(hud), std::sync::atomic::Ordering::Relaxed);
-        let p0 = piney_data::prof::snapshot();
+        // The pad the game's next step reads.
+        *pad_now.lock().unwrap_or_else(|e| e.into_inner()) = raw;
+        let tw = std::time::Instant::now();
+        let Ok(game::Stepped { frame, step, in_area, frame_rate, overlay, title: t }) = frames.recv() else {
+            eprintln!("vita-step: the game's thread stopped");
+            present::failed();
+        };
         let t0 = std::time::Instant::now();
-        let frame = session.step(&pad);
-        let t1 = std::time::Instant::now();
-        if gpu.profile && (t1 - t0).as_secs_f64() > 0.017 && frame_no > SETTLE_FRAMES && slow_steps < 12 {
-            slow_steps += 1;
-            println!(
-                "vita-step: frame {} step {:.1} ms: {}",
-                frame_no + 1,
-                (t1 - t0).as_secs_f64() * 1e3,
-                piney_data::prof::between(&p0, &piney_data::prof::snapshot(), 0.3)
-            );
+        let t1 = t0;
+        if let Some(t) = t {
+            title = t;
         }
-        let events = session.take_events();
-        for e in &events {
-            if let Event::Boot(p) = e {
-                eprintln!("vita-step: boot request for {} ignored", p.display());
-            }
-        }
-        // The frame's sound requests, then the driver's frame.
-        let ts = std::time::Instant::now();
-        #[cfg(target_os = "vita")]
-        if let Some(s) = &sound {
-            piney_game::handle(events, Some(&s.audio));
-            s.audio.frame();
-        }
-        #[cfg(not(target_os = "vita"))]
-        drop(events);
-        sound_main += ts.elapsed();
-        assets.set_overlay(session.archive());
+        assets.set_overlay(overlay);
         assets.trim(KEEP_FILES, KEEP_IMAGES);
         // What the session read this frame (a scene's set-up, mostly), read
         // for drawing now rather than when it first comes into view. (The
@@ -489,7 +453,7 @@ fn main() {
             t2 = std::time::Instant::now();
             tris = batch.verts.len() / 3;
             let (g0, built0) = (gpu.times, gpu.built());
-            gpu.draw(&batch, if wide && session.in_area() { present::wide_view() } else { view });
+            gpu.draw(&batch, if wide && in_area { present::wide_view() } else { view });
             if (frame_no + 1) % 300 == 0 && frame_no < 600 && Path::new(SHOT).exists() {
                 shot(&gpu, frame_no + 1);
             }
@@ -541,24 +505,28 @@ fn main() {
                     ahead.textures.extend(ids.into_iter().map(|(t, c)| (stem.clone(), t, c)));
                 }
             }
-            let budget = f64::from(session.frame_rate().max(1)) / 59.94 - AHEAD_MARGIN;
+            let budget = f64::from(frame_rate.max(1)) / 59.94 - AHEAD_MARGIN;
             // A frame already long (a scene setting up, a file read) takes
             // up to a second more at once rather than hitch again later.
-            let work = (t3 - t0).as_secs_f64();
+            // The step runs beside this thread: the frame's work here is
+            // its batch and GL, or the step if that is longer.
+            let work = (t3 - t0).as_secs_f64().max(step.as_secs_f64());
             let secs = if work > AHEAD_LONG_FRAME { 1.0 } else { budget - work };
             let _ = piney_data::archive::take_inflated();
             ahead.make(&mut gpu, &mut assets, secs);
             let _ = (assets.take_read(), assets.take_load_time());
         }
         let t4 = std::time::Instant::now();
-        present::swap(session.frame_rate());
+        present::swap(frame_rate);
         frame_no += 1;
         // The work made ahead counts with the GL time.
-        stats.add(t1 - t0, t2 - t1, t4 - t2, t0.elapsed(), tris, load, frame_no, session.frame_rate());
+        stats.add(step, t2 - t1, t4 - t2, tw.elapsed(), tris, load, frame_no, frame_rate);
+        stats.wait += (t0 - tw).as_secs_f64();
         // The windows start after a set-up's frames, which would hide
         // what playing costs.
         if frame_no == SETTLE_FRAMES {
             stats = Stats::default();
+            window = std::time::Instant::now();
             let _ = piney_data::prof::take();
             gpu.times = Default::default();
         }
@@ -570,8 +538,9 @@ fn main() {
             drop(soft::batch::batch_with(&frame, &mut assets, gpu_models));
             let warm = w0.elapsed().as_secs_f64() * 1000.0;
             let _ = assets.take_load_time();
+            let wall = f64::from(stats.frames) / (gap0 - window).as_secs_f64();
             println!(
-                "{} | warm batch {warm:.1} ms | frame copies {} | shadow volumes {} in {} draws, {} made | textures {} ({} MB) | meshes {} ({} MB) | small blocks {} MB | {}",
+                "{} | by the clock {wall:.1} fps | warm batch {warm:.1} ms | frame copies {} | shadow volumes {} in {} draws, {} made | textures {} ({} MB) | meshes {} ({} MB) | small blocks {} MB | {}",
                 stats.line(),
                 gpu.frame_copies - copies_before,
                 gpu.shadows.volumes - volumes_before.0,
@@ -582,24 +551,17 @@ fn main() {
                 gpu.mesh_count(),
                 gpu.mesh_bytes() >> 20,
                 small_held() >> 20,
-                session.title()
+                title
             );
-            #[cfg(target_os = "vita")]
-            if let Some(s) = &sound {
-                let (share, secs) = s.take();
-                println!(
-                    "vita-step: sound: mixer {:.1}% of its core over {secs:.1} s; the game's thread {:.2} ms a frame on its events",
-                    share * 100.0,
-                    sound_main.as_secs_f64() * 1e3 / f64::from(STATS_EVERY)
-                );
-            }
-            sound_main = std::time::Duration::ZERO;
             copies_before = gpu.frame_copies;
             volumes_before = (gpu.shadows.volumes, gpu.shadows.draws, gpu.shadows.made);
             #[cfg(target_os = "vita")]
             {
                 let (heap, user) = free_memory();
-                println!("vita-step: memory: heap {heap} MB free of {}, system {user} MB free", _newlib_heap_size_user >> 20);
+                println!(
+                    "vita-step: memory: heap {heap} MB free of {}, system {user} MB free",
+                    _newlib_heap_size_user >> 20
+                );
             }
             {
                 use std::sync::atomic::Ordering::Relaxed;
@@ -621,40 +583,41 @@ fn main() {
             }
             let t = std::mem::take(&mut gpu.times);
             if gpu.profile {
-            let n = f64::from(STATS_EVERY);
-            let ms = |x: (f64, u32)| format!("{:.2} ms/{}", x.0 * 1e3 / n, x.1 / STATS_EVERY);
-            println!(
-                "vita-step: gl a frame: set-up {} upload {} state {} models {} prims {}",
-                ms(t.setup),
-                ms(t.upload),
-                ms(t.state),
-                ms(t.models),
-                ms(t.prims)
-            );
-            let parts: Vec<String> = piney_data::prof::take()
-                .into_iter()
-                .map(|(name, total, calls)| format!("{name} {:.2} ms/{}", total / n, calls / STATS_EVERY))
-                .collect();
-            println!(
-                "vita-step: ahead: {} made in {:.1} ms, {} meshes {} textures left (most {:.1} / {:.1} ms); meshes {} ({} MB), {} remade; textures {} ({} MB)",
-                ahead.made,
-                ahead.spent * 1e3,
-                ahead.meshes.len(),
-                ahead.textures.len(),
-                ahead.mesh_cost * 1e3,
-                ahead.texture_cost * 1e3,
-                gpu.mesh_count(),
-                gpu.mesh_bytes() >> 20,
-                gpu.remade(),
-                gpu.texture_count(),
-                gpu.texture_bytes() >> 20
-            );
-            (ahead.made, ahead.spent) = (0, 0.0);
-            for chunk in parts.chunks(6) {
-                println!("vita-step: step a frame: {}", chunk.join(", "));
-            }
+                let n = f64::from(STATS_EVERY);
+                let ms = |x: (f64, u32)| format!("{:.2} ms/{}", x.0 * 1e3 / n, x.1 / STATS_EVERY);
+                println!(
+                    "vita-step: gl a frame: set-up {} upload {} state {} models {} prims {}",
+                    ms(t.setup),
+                    ms(t.upload),
+                    ms(t.state),
+                    ms(t.models),
+                    ms(t.prims)
+                );
+                let parts: Vec<String> = piney_data::prof::take()
+                    .into_iter()
+                    .map(|(name, total, calls)| format!("{name} {:.2} ms/{}", total / n, calls / STATS_EVERY))
+                    .collect();
+                println!(
+                    "vita-step: ahead: {} made in {:.1} ms, {} meshes {} textures left (most {:.1} / {:.1} ms); meshes {} ({} MB), {} remade; textures {} ({} MB)",
+                    ahead.made,
+                    ahead.spent * 1e3,
+                    ahead.meshes.len(),
+                    ahead.textures.len(),
+                    ahead.mesh_cost * 1e3,
+                    ahead.texture_cost * 1e3,
+                    gpu.mesh_count(),
+                    gpu.mesh_bytes() >> 20,
+                    gpu.remade(),
+                    gpu.texture_count(),
+                    gpu.texture_bytes() >> 20
+                );
+                (ahead.made, ahead.spent) = (0, 0.0);
+                for chunk in parts.chunks(6) {
+                    println!("vita-step: step a frame: {}", chunk.join(", "));
+                }
             }
             stats = Stats::default();
+            window = gap0;
             let gap1 = std::time::Instant::now();
             // The pixel check once a run, at the first window's end: it
             // draws the frame again on the CPU and holds the screen 1-2 s.
@@ -668,8 +631,6 @@ fn main() {
                 gap1.elapsed().as_secs_f64() * 1e3
             );
         }
-        // Drawn: the session keeps it as the picture on screen.
-        session.return_frame(frame);
     }
 }
 
@@ -710,7 +671,7 @@ fn small_held() -> usize {
 /// Power-on: `DATA.BIN` indexed in place on the disc (one gzip member
 /// inflated when asked, never the 136 MB archive in memory), then the
 /// session from the logos.
-fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
+pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     // Where the port data is looked for, and whether it is there: the
     // folder's name carries the disc's size as the console's stat gives it.
     let size = piney_data::disc_file::len(disc);
