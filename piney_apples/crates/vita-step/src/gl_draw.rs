@@ -29,6 +29,14 @@ use piney_draw::{Compare, ZTest};
 
 #[path = "gl_models.rs"]
 mod models;
+#[path = "gl_shadows.rs"]
+mod shadows;
+
+/// [`shadows::SKIP`], for timing.
+#[allow(dead_code)]
+pub fn shadow_skip(bits: u8) {
+    shadows::SKIP.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A texture not drawn for this many frames is deleted from the GPU.
 pub const KEEP_FRAMES: u64 = 600;
@@ -51,6 +59,8 @@ unsafe extern "C" {
     fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, ty: u32, out: *mut c_void);
     fn glClearColor(r: f32, g: f32, b: f32, a: f32);
     fn glClearDepth(d: f64);
+    fn glClearStencil(s: i32);
+    fn glStencilMask(mask: u32);
     fn glBlendFuncSeparate(src_rgb: u32, dst_rgb: u32, src_alpha: u32, dst_alpha: u32);
     fn glBlendEquation(mode: u32);
     fn glAlphaFunc(func: u32, reference: f32);
@@ -157,6 +167,7 @@ const GL_SCISSOR_TEST: u32 = 0x0C11;
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 const GL_DEPTH_BUFFER_BIT: u32 = 0x0100;
+const GL_STENCIL_BUFFER_BIT: u32 = 0x0400;
 const GL_PROJECTION: u32 = 0x1701;
 const GL_MODELVIEW: u32 = 0x1700;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -234,6 +245,8 @@ pub struct Renderer {
     frame_copy: Option<(u32, u32, i32, i32)>,
     /// Frame copies made so far.
     pub frame_copies: u64,
+    /// The shadow volumes' program and meshes.
+    pub shadows: shadows::Shadows,
     /// What [`keep_depth`] was last set to.
     keeping_depth: (bool, bool),
 }
@@ -372,7 +385,10 @@ impl Renderer {
             glColorMask(1, 1, 1, 1);
             glClearColor(0.0, 0.0, 0.0, 1.0);
             glClearDepth(0.0);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            // The stencil 0 for the shadow passes (gl_shadows).
+            glClearStencil(0);
+            glStencilMask(0xff);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
             let (wx, wy, ww, wh) = match view.wide {
                 Some((w, h)) => (0, 0, w, h),
                 None => (view.x, view.y, view.w, view.h),
@@ -392,14 +408,14 @@ impl Renderer {
             self.times.upload.1 += b.textures.len() as u32;
             let k = view.wide_scale();
             self.models.begin(k);
-            if b.verts.is_empty() && b.meshes.is_empty() {
+            if b.verts.is_empty() && b.meshes.is_empty() && b.shadows.is_empty() {
                 return;
             }
             let stride = std::mem::size_of::<GlVertex>() as i32;
             let base = if view.wide.is_some() {
                 self.wide_verts.clear();
                 self.wide_verts.extend_from_slice(&b.verts);
-                for d in b.draws.iter().filter(|d| d.mesh.is_none()) {
+                for d in b.draws.iter().filter(|d| d.mesh.is_none() && d.shadow.is_none()) {
                     let run = &mut self.wide_verts[d.first..d.first + d.count];
                     for t in run.chunks_exact_mut(3) {
                         if d.state.tex.is_some() || !spans_frame(t) {
@@ -454,6 +470,21 @@ impl Renderer {
                     self.copy_frame(f, (wx, wy, ww, wh), view, more);
                     self.last = None;
                 }
+                if let Some(si) = d.shadow {
+                    if in_models {
+                        self.models.end();
+                        glEnableClientState(GL_VERTEX_ARRAY);
+                        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                        glEnableClientState(GL_COLOR_ARRAY);
+                        in_models = false;
+                    }
+                    glScissor(wx, wy, ww, wh);
+                    let (fw, fh) = (f32::from(b.width.max(1)), f32::from(b.height.max(1)));
+                    self.shadows.draw(b.shadows[si], fw, fh, k, base, stride);
+                    self.last = None;
+                    lap(&mut self.times.models);
+                    continue;
+                }
                 self.set(&d.state, b, view);
                 lap(&mut self.times.state);
                 match d.mesh {
@@ -491,6 +522,7 @@ impl Renderer {
         }
         self.evict();
         self.models.evict();
+        self.shadows.evict();
     }
 
     /// The window (`x, y, w, h`) point-sampled into the frame copy: `f`'s

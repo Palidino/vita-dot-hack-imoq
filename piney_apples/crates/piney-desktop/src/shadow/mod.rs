@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use piney_data::shadow::ShadowMesh;
 use piney_data::vu0::{F, M4, V4};
-use piney_draw::{Cmd, ShadowGroup, ShadowPass};
+use piney_draw::{Cmd, ShadowGroup, ShadowPass, ShadowVolume, VolumeMesh};
 
 pub use draw::{Blend, Mode, Params, Prelude, Setup, ShadowView, Vf21, draw, model_box};
 pub use gif::{Kick, Polygon, Qword, Xyz2, gs_triangles};
@@ -45,6 +45,8 @@ struct Cast {
 struct Group {
     alpha: u8,
     casts: Vec<Cast>,
+    /// [`crate::GPU_SHADOWS`]'s casts.
+    volumes: Vec<ShadowVolume>,
 }
 
 /// `ccShadowPacket` (0x160 bytes, `docs/engine/shadow.md`): its buffer,
@@ -97,18 +99,23 @@ impl ShadowPacket {
     /// the group of that alpha, else a new one after the last of higher
     /// alpha, else (15 already) the nearer of its neighbours.
     fn add(&mut self, alpha: u8, cast: Cast) {
-        if let Some(g) = self.groups.iter_mut().find(|g| g.alpha == alpha) {
-            g.casts.push(cast);
-            return;
+        let k = self.group(alpha);
+        self.groups[k].casts.push(cast);
+    }
+
+    /// The group `AddPacket(alpha)` joins, made when it is new.
+    fn group(&mut self, alpha: u8) -> usize {
+        if let Some(k) = self.groups.iter().position(|g| g.alpha == alpha) {
+            return k;
         }
         let at = self.groups.iter().take_while(|g| g.alpha > alpha).count();
         if self.groups.len() < MAX_GROUPS {
-            self.groups.insert(at, Group { alpha, casts: vec![cast] });
-            return;
+            self.groups.insert(at, Group { alpha, casts: Vec::new(), volumes: Vec::new() });
+            return at;
         }
         // Full: the last of higher alpha, or the one after it when that is
         // nearer (the list's head when none is higher).
-        let k = match at {
+        match at {
             0 => 0,
             _ if at < self.groups.len()
                 && i32::from(alpha) - i32::from(self.groups[at].alpha)
@@ -117,8 +124,7 @@ impl ShadowPacket {
                 at
             }
             _ => at - 1,
-        };
-        self.groups[k].casts.push(cast);
+        }
     }
 
     /// `SetShadowPacket` (0x00142b20): this frame's pass over `rect`
@@ -126,6 +132,12 @@ impl ShadowPacket {
     /// runs the volumes as the GS gets them: the last group first, each
     /// group's in `AddPacket`'s order.
     pub fn take(&mut self, rect: [f32; 4], carry: &mut Vu1Carry, add: u64) -> Option<ShadowPass> {
+        self.take_in(rect, carry, add, [0.0; 16])
+    }
+
+    /// [`ShadowPacket::take`], the volumes seen through `view`
+    /// ([`ShadowPass::view`]).
+    pub fn take_in(&mut self, rect: [f32; 4], carry: &mut Vu1Carry, add: u64, view: [f32; 16]) -> Option<ShadowPass> {
         if self.groups.is_empty() {
             return None;
         }
@@ -139,6 +151,7 @@ impl ShadowPacket {
                     .iter()
                     .flat_map(|c| gs_triangles(&kicks(&c.mesh, &c.setup, carry), c.setup.offset, add))
                     .collect(),
+                volumes: g.volumes,
             })
             .collect();
         groups.reverse();
@@ -149,6 +162,7 @@ impl ShadowPacket {
             darkness: self.darkness,
             taps: self.taps(),
             groups,
+            view,
         })
     }
 }
@@ -202,6 +216,63 @@ fn alpha_blend() -> &'static [u64] {
     piney_data::tables::kanji::shared().alpha_blend_tbl
 }
 
+/// A hasher for keys that are already spread (addresses, counters):
+/// the key times an odd constant.
+#[derive(Default)]
+struct Spread(u64);
+
+impl std::hash::Hasher for Spread {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type Cache = std::collections::HashMap<usize, (Arc<ShadowMesh>, Arc<VolumeMesh>), std::hash::BuildHasherDefault<Spread>>;
+
+thread_local! {
+    /// [`volume_mesh`]'s, by the mesh's address (the mesh kept with it, so
+    /// the address stays its own).
+    static VOLUMES: std::cell::RefCell<Cache> = std::cell::RefCell::new(Cache::default());
+}
+
+/// A shadow mesh's [`VolumeMesh`], made once while the mesh lives.
+fn volume_mesh(mesh: &Arc<ShadowMesh>) -> Arc<VolumeMesh> {
+    VOLUMES.with_borrow_mut(|cache| volume_mesh_in(cache, mesh))
+}
+
+fn volume_mesh_in(cache: &mut Cache, mesh: &Arc<ShadowMesh>) -> Arc<VolumeMesh> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let at = Arc::as_ptr(mesh) as usize;
+    if let Some((_, v)) = cache.get(&at) {
+        return Arc::clone(v);
+    }
+    // Meshes only the cache still holds go (their files were let go).
+    if cache.len() >= 256 {
+        cache.retain(|_, (m, _)| Arc::strong_count(m) > 1);
+    }
+    let unit = |n: [i32; 3]| {
+        let v = glam::Vec3::new(n[0] as f32, n[1] as f32, n[2] as f32);
+        v.normalize_or_zero().to_array()
+    };
+    let volume = Arc::new(VolumeMesh {
+        key: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        positions: mesh.positions.iter().map(|p| p.map(|c| f32::from(c) / 4096.0)).collect(),
+        faces: mesh.normals.iter().map(|&n| unit(n)).collect(),
+        tris: mesh.tris.clone(),
+        edges: mesh.edges.iter().map(|e| ([e.v0, e.v1], e.face_a, e.face_b)).collect(),
+    });
+    cache.insert(at, (Arc::clone(mesh), Arc::clone(&volume)));
+    volume
+}
+
 impl Shadows {
     /// `WORLD_MAN::GO`'s packets: 256 x 256 at darkness 0x30 laid once
     /// (the characters'), 128 x 128 at 0x20 laid twice 14 sixteenths apart
@@ -223,7 +294,11 @@ impl Shadows {
     /// `ccShadowModel::Draw` of a shadow mesh at `local_world`, with the
     /// environment's alpha, length and light, into the active packet.
     pub fn cast(&mut self, mesh: &Arc<ShadowMesh>, scale: F, local_world: M4, prelude: Prelude) {
-        if !crate::SHADOWS_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if crate::GPU_SHADOWS.load(Relaxed) {
+            self.cast_volume(mesh, scale, &local_world);
+        }
+        if !crate::SHADOWS_DRAWN.load(Relaxed) {
             return;
         }
         let Some(v) = self.view else { return };
@@ -248,21 +323,63 @@ impl Shadows {
         }
     }
 
+    /// [`crate::GPU_SHADOWS`]'s cast: what `ccShadowModel::Draw` would send
+    /// VU1, in host floats, into the active packet; no box check (the GPU
+    /// clips).
+    fn cast_volume(&mut self, mesh: &Arc<ShadowMesh>, scale: F, local_world: &M4) {
+        if self.view.is_none() {
+            return;
+        }
+        let Some(k) = self.active else { return };
+        if self.alpha == 0 || mesh.normals.is_empty() {
+            return;
+        }
+        if self.packets.get(k).is_none_or(|pk| Mode::of(pk.mode) != Some(Mode::Count)) {
+            return;
+        }
+        let lw = piney_data::vu0::to_mat4(local_world);
+        // sceVu0InversMatrix's turn: the transpose.
+        let r = glam::Mat3::from_mat4(lw).transpose();
+        let l = glam::Vec3::from_array([0, 1, 2].map(|i| f32::from_bits(self.light[i])));
+        let light = r * l;
+        let s = f32::from_bits(scale);
+        let stretch = light * (f32::from_bits(self.length) / s);
+        // Times the scale: its first three columns scaled.
+        let mut m = lw;
+        m.x_axis *= s;
+        m.y_axis *= s;
+        m.z_axis *= s;
+        let mirrored = lw.x_axis.truncate().cross(lw.y_axis.truncate()).dot(lw.z_axis.truncate()) < 0.0;
+        let volume = ShadowVolume {
+            mesh: volume_mesh(mesh),
+            matrix: m.to_cols_array(),
+            light: light.to_array(),
+            stretch: stretch.to_array(),
+            mirrored,
+        };
+        let Some(pk) = self.packets.get_mut(k) else { return };
+        let g = pk.group(self.alpha.min(128));
+        pk.groups[g].volumes.push(volume);
+    }
+
     /// `SetShadowPacketAll` (0x00142e70): each packet's pass, by layer, in
     /// the order the GS gets them (of one priority the newer first).
     pub fn flush(&mut self) -> Vec<(i16, Cmd)> {
-        if !crate::SHADOWS_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !crate::SHADOWS_DRAWN.load(Relaxed) && !crate::GPU_SHADOWS.load(Relaxed) {
             return Vec::new();
         }
         let Some(v) = self.view else { return Vec::new() };
         let c = v.clip.map(f32::from_bits);
         let rect = [c[0] - v.offset[0], c[1] - v.offset[1], c[2] - v.offset[0], c[3] - v.offset[1]];
         let add = alpha_blend().get(1).copied().unwrap_or(0);
+        let off = glam::Mat4::from_translation(glam::Vec3::new(-v.offset[0], -v.offset[1], 0.0));
+        let view = (off * piney_data::vu0::to_mat4(&v.world_screen)).to_cols_array();
         let carry = &mut self.vu1;
         let mut out: Vec<(i16, Cmd)> = self
             .packets
             .iter_mut()
-            .filter_map(|p| Some((p.layer, Cmd::Shadow(Box::new(p.take(rect, carry, add)?)))))
+            .filter_map(|p| Some((p.layer, Cmd::Shadow(Box::new(p.take_in(rect, carry, add, view)?)))))
             .collect();
         out.reverse();
         out

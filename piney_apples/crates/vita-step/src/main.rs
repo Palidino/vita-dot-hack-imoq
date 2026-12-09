@@ -63,10 +63,14 @@ const OPENING: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/opening" }
 /// by himself (`Session::new_game_in_town`; the stick held straight
 /// forward, as `examples/step_profile.rs` walks): for timing the town.
 /// Before [`OPENING`].
+const TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/town" } else { "/tmp/dothack-town" };
+
 /// Flag file: the screen written as raw 960 x 544 RGBA beside it at frames
 /// 300 and 600 (`shot-NNNNNN.rgba`; `screen capture` sees nothing once vitaGL draws).
 const SHOT: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/shot" } else { "/tmp/dothack-shot" };
-const TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/town" } else { "/tmp/dothack-town" };
+
+/// Flag file: no shadows (for timing them).
+const NO_SHADOWS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/noshadows" } else { "/tmp/dothack-noshadows" };
 
 /// With this file there, The World is drawn 4:3 like the rest; without,
 /// it fills the screen's width ([`present::wide_view`]).
@@ -270,6 +274,14 @@ impl Ahead {
 fn skip_undrawn() {
     use std::sync::atomic::Ordering::Relaxed;
     piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
+    // The shadow volumes go to the GPU unbuilt (gl_shadows) instead.
+    piney_desktop::GPU_SHADOWS.store(!Path::new(NO_SHADOWS).exists(), Relaxed);
+    // Timing pieces of them: `shadow-skipN` (gl_draw's shadows::SKIP).
+    for n in 1..4u8 {
+        if Path::new(&format!("{NO_SHADOWS}-skip{n}")).exists() {
+            gl_draw::shadow_skip(n);
+        }
+    }
     piney_desktop::FRAME_TEXTURES_DRAWN.store(false, Relaxed);
     piney_desktop::EXACT_DRAW_MATRICES.store(false, Relaxed);
 }
@@ -380,6 +392,7 @@ fn main() {
     let mut frame_no = 0u64;
     let mut checked = false;
     let mut copies_before = 0;
+    let mut volumes_before = (0, 0, 0);
     loop {
         let raw = present::poll();
         if raw.buttons.bits() & QUIT.bits() == QUIT.bits() {
@@ -547,9 +560,12 @@ fn main() {
             let warm = w0.elapsed().as_secs_f64() * 1000.0;
             let _ = assets.take_load_time();
             println!(
-                "{} | warm batch {warm:.1} ms | frame copies {} | textures {} ({} MB) | meshes {} ({} MB) | small blocks {} MB | {}",
+                "{} | warm batch {warm:.1} ms | frame copies {} | shadow volumes {} in {} draws, {} made | textures {} ({} MB) | meshes {} ({} MB) | small blocks {} MB | {}",
                 stats.line(),
                 gpu.frame_copies - copies_before,
+                gpu.shadows.volumes - volumes_before.0,
+                gpu.shadows.draws - volumes_before.1,
+                gpu.shadows.made - volumes_before.2,
                 gpu.texture_count(),
                 gpu.texture_bytes() >> 20,
                 gpu.mesh_count(),
@@ -568,6 +584,7 @@ fn main() {
             }
             sound_main = std::time::Duration::ZERO;
             copies_before = gpu.frame_copies;
+            volumes_before = (gpu.shadows.volumes, gpu.shadows.draws, gpu.shadows.made);
             #[cfg(target_os = "vita")]
             {
                 let (heap, user) = free_memory();

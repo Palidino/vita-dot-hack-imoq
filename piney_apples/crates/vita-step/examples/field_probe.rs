@@ -70,7 +70,7 @@ fn main() {
     let mut screen = vec![0u8; W * H * 4];
     // SAFETY: the buffer outlives the context's use of it (all of main).
     unsafe {
-        let ctx = OSMesaCreateContextExt(0x1908, 32, 0, 0, std::ptr::null_mut());
+        let ctx = OSMesaCreateContextExt(0x1908, 32, 8, 0, std::ptr::null_mut());
         assert!(!ctx.is_null(), "OSMesa context");
         assert!(OSMesaMakeCurrent(ctx, screen.as_mut_ptr().cast(), 0x1401, W as i32, H as i32) != 0);
     }
@@ -83,6 +83,8 @@ fn main() {
         piney_desktop::HUD_WIDE.store(f32::to_bits(hud), std::sync::atomic::Ordering::Relaxed);
     }
 
+    // The shadow volumes for the GPU as well as the reference's.
+    piney_desktop::GPU_SHADOWS.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut iso = Iso::open(&disc).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");
     let archive = Arc::new(Archive::open_image(&disc, at, len).expect("archive"));
@@ -174,6 +176,7 @@ fn main() {
             let (rw, rh) = gs.target_size();
             std::fs::write(out.join(format!("{n:06}_ref.png")), piney_gs::png::encode(rw, rh, &gs.read_back()))
                 .expect("png");
+            println!("      shadow volumes {} draws {} vertices {} passes {} groups {}", gl.shadows.volumes, gl.shadows.draws, gl.shadows.vertices, gl.shadows.passes, gl.shadows.groups);
             println!(
                 "{n:5} step {:.2} ms batch {:.2} ms, {} tris, {} skipped a frame | {}",
                 step_t.as_secs_f64() * 1000.0 / f64::from(every),

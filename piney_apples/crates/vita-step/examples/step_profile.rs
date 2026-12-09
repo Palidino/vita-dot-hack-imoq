@@ -38,6 +38,10 @@ fn main() {
     if rest.iter().any(|a| a == "shadows") {
         piney_desktop::SHADOWS_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    // `gpushadows`: the casts recorded for the GPU (vita-step's route).
+    if rest.iter().any(|a| a == "gpushadows") {
+        piney_desktop::GPU_SHADOWS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     // `water` after `skip`: the frame-textured water's texture coordinates.
     if rest.iter().any(|a| a == "water") {
         piney_desktop::FRAME_TEXTURES_DRAWN.store(true, std::sync::atomic::Ordering::Relaxed);

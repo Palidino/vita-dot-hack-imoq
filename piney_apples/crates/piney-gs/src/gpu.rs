@@ -1999,6 +1999,7 @@ mod tests {
             [tri([[x0, y0], [x1, y0], [x1, y1]]), tri([[x0, y0], [x1, y1], [x0, y1]])]
         };
         frame.cmds.push(Cmd::Shadow(Box::new(ShadowPass {
+            view: [0.0; 16],
             width: 256,
             height: 256,
             rect: [0.0, 0.0, 512.0, 448.0],
@@ -2008,6 +2009,7 @@ mod tests {
                 alpha: 0x80,
                 tris: [quad(300.0, 300.0, 400.0, 400.0, 2000, true), quad(300.0, 300.0, 400.0, 400.0, 0, false)]
                     .concat(),
+                volumes: Vec::new(),
             }],
         })));
         gs.render(&frame);
@@ -2070,15 +2072,16 @@ mod tests {
         .concat();
         let other = quad(100.0, 100.0, 140.0, 140.0, 2000, true).to_vec();
         frame.cmds.push(Cmd::Shadow(Box::new(ShadowPass {
+            view: [0.0; 16],
             width: 256,
             height: 256,
             rect: [0.0, 0.0, 512.0, 448.0],
             darkness: 0x30,
             taps: vec![[0.0, 0.0]],
             groups: vec![
-                ShadowGroup { alpha: 0x80, tris: volume },
-                ShadowGroup { alpha: 0x40, tris: other.clone() },
-                ShadowGroup { alpha: 0x80, tris: other },
+                ShadowGroup { alpha: 0x80, tris: volume, volumes: Vec::new() },
+                ShadowGroup { alpha: 0x40, tris: other.clone(), volumes: Vec::new() },
+                ShadowGroup { alpha: 0x80, tris: other, volumes: Vec::new() },
             ],
         })));
         gs.render(&frame);

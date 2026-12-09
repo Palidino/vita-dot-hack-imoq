@@ -54,6 +54,12 @@ use piney_input::Pad;
 /// shadow code), so the game steps the same.
 pub static SHADOWS_DRAWN: AtomicBool = AtomicBool::new(true);
 
+/// Not the game's: the packets' passes carry each cast's volume unbuilt
+/// too (with [`SHADOWS_DRAWN`] off, only them)
+/// ([`piney_draw::ShadowVolume`]) for a GPU to stretch and count itself:
+/// no box check, no VU1, host floats. The game steps the same.
+pub static GPU_SHADOWS: AtomicBool = AtomicBool::new(false);
+
 /// Not the game's: how far (frame pixels, f32 bits) the field HUD's corner
 /// parts move out toward the screen's sides, for a renderer that shows
 /// more than the frame's width (vita-step's widescreen): the parts at the

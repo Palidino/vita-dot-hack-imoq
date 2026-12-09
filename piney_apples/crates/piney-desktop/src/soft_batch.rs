@@ -188,6 +188,8 @@ pub struct GlDraw {
     pub first: usize,
     pub count: usize,
     pub mesh: Option<usize>,
+    /// Or [`Batch::shadows`]' pass of that index (the state unused).
+    pub shadow: Option<usize>,
 }
 
 /// One model mmat the GPU places, lights and projects itself (the vertex
@@ -584,6 +586,9 @@ pub struct Batch<'a> {
     pub draws: Vec<GlDraw>,
     /// The GPU-placed model mmats [`GlDraw::mesh`] names.
     pub meshes: Vec<MeshDraw>,
+    /// The shadow passes [`GlDraw::shadow`] names: those whose volumes are
+    /// left to the GPU (`crate::GPU_SHADOWS`).
+    pub shadows: Vec<&'a piney_draw::ShadowPass>,
     /// Every texture the draws name, once each, with whether its alpha is
     /// ignored (uploaded opaque).
     pub textures: Vec<(u64, bool, TexSource<'a>)>,
@@ -816,7 +821,7 @@ impl<'a> Builder<'a> {
         self.batch.verts.extend(v);
         match self.batch.draws.last_mut() {
             Some(d) if d.mesh.is_none() && d.state == *state && d.first + d.count == first => d.count += 3,
-            _ => self.batch.draws.push(GlDraw { state: *state, first, count: 3, mesh: None }),
+            _ => self.batch.draws.push(GlDraw { state: *state, first, count: 3, mesh: None, shadow: None }),
         }
     }
 
@@ -1183,7 +1188,7 @@ impl<'a> Builder<'a> {
                     _ => states.len(),
                 };
                 for st in &states[..passes] {
-                    self.batch.draws.push(GlDraw { state: *st, first: 0, count: 0, mesh: Some(index) });
+                    self.batch.draws.push(GlDraw { state: *st, first: 0, count: 0, mesh: Some(index), shadow: None });
                 }
                 continue;
             }
@@ -1265,6 +1270,24 @@ impl<'a> Builder<'a> {
     }
 }
 
+impl<'a> Builder<'a> {
+    /// A pass of GPU volumes, drawn where it stands.
+    fn shadow(&mut self, s: &'a piney_draw::ShadowPass) {
+        let (w, h) = (self.width as u16, self.height as u16);
+        let state = GlState {
+            tex: None,
+            blend: None,
+            alpha_test: None,
+            z_test: ZTest::Always,
+            z_write: false,
+            colour_write: true,
+            scissor: Scissor { x0: 0, y0: 0, x1: w.saturating_sub(1), y1: h.saturating_sub(1) },
+        };
+        self.batch.draws.push(GlDraw { state, first: 0, count: 0, mesh: None, shadow: Some(self.batch.shadows.len()) });
+        self.batch.shadows.push(s);
+    }
+}
+
 /// `frame`'s GPU work, textures read through `assets`.
 pub fn batch<'a>(frame: &'a Frame, assets: &mut Assets) -> Batch<'a> {
     batch_with(frame, assets, false)
@@ -1286,6 +1309,7 @@ pub fn batch_with<'a>(frame: &'a Frame, assets: &mut Assets, gpu_models: bool) -
             verts: Vec::with_capacity(LAST_VERTS.load(Ordering::Relaxed)),
             draws: Vec::new(),
             meshes: Vec::new(),
+            shadows: Vec::new(),
             textures: Vec::new(),
             skipped: 0,
             convert_time: std::time::Duration::ZERO,
@@ -1298,6 +1322,7 @@ pub fn batch_with<'a>(frame: &'a Frame, assets: &mut Assets, gpu_models: bool) -
         match cmd {
             Cmd::Prim(p) => b.prim(p, frame, assets),
             Cmd::Model(m) => b.model(m, assets),
+            Cmd::Shadow(s) if s.groups.iter().any(|g| !g.volumes.is_empty()) => b.shadow(s),
             Cmd::Shadow(_) => b.batch.skipped += 1,
         }
     }

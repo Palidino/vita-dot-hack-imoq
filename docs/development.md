@@ -72,6 +72,7 @@ ones not in use somewhere else (`ux0:data/dothack/flags/`).
 | `opening` | Boot straight into the Mac Anu opening cutscene |
 | `town` | Boot into Mac Anu with Kite running forward (a repeatable walk for timing) |
 | `shot` | Write the screen as raw 960 x 544 RGBA to `ux0:data/dothack/shot-000300.rgba` and `-000600.rgba` (`screen capture` sees nothing once vitaGL draws); `ffmpeg -f rawvideo -pix_fmt rgba -s 960x544 -i shot-000300.rgba shot.png` |
+| `noshadows` | No shadows (for timing them); `noshadows-skip1`, `-skip2` and `-skip3` keep them but skip drawing the volumes, the darkening, or both |
 | `bench` | At boot, time plain operations and 150 opening frames; per-frame profiling lines; draw one frame of each model kind on the GPU and the CPU and print the pixels that differ |
 
 ## Checks on the host
@@ -112,6 +113,13 @@ Homebrew on macOS).
   after the copy disappeared.
 - A fragment shader with `discard` turns off the GPU's hidden-surface
   removal: the model shaders come in a variant without the alpha test.
+- vitaGL draws the screen upside down and its `glFrontFace` only changes
+  culling, so which winding counts as a front face for the two-sided
+  stencil is the reverse of desktop GL's. The shadow volumes test for a
+  count that is not 0, not one above 0.
+- Moving the shadows' per-object matrix work out of the step and off the
+  CPU mattered more than draw calls: merging ~100 volume draws into ~5
+  saved nothing measurable; a 16-corner screen box per volume cost 0.9 ms.
 - `sceAudioOutOutput` plays from the buffer it was handed after it
   returns: alternate two buffers.
 - Floating-point dependency chains are 50-75x slower than on a desktop

@@ -496,6 +496,9 @@ pub struct ShadowPass {
     pub taps: Vec<[f32; 2]>,
     /// By `ccDrawEnv`'s shadow alpha, in `ccShadowPacket`'s list order.
     pub groups: Vec<ShadowGroup>,
+    /// The groups' [`ShadowVolume`]s' world to homogeneous frame-buffer
+    /// pixels, column-major, Z in sixteenths as a model's `to_screen`.
+    pub view: [f32; 16],
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -503,6 +506,43 @@ pub struct ShadowGroup {
     pub alpha: u8,
     /// In the order the GS draws them.
     pub tris: Vec<ShadowTri>,
+    /// Or (a runner that stretches the volumes on its GPU, the
+    /// `GPU_SHADOWS` route of piney-desktop) the volumes unbuilt.
+    pub volumes: Vec<ShadowVolume>,
+}
+
+/// A shadow model as a GPU stretches it itself: VU1's work in a vertex
+/// shader. Draw-only: host floats.
+#[derive(Debug, PartialEq)]
+pub struct VolumeMesh {
+    /// A key for the runner's buffers, the same while the mesh lives.
+    pub key: u64,
+    /// The stored positions as VU1 unpacks them (`ITOF12`).
+    pub positions: Vec<[f32; 3]>,
+    /// Each direction, normalised: a face is lit when the light's dot
+    /// product with it is negative.
+    pub faces: Vec<[f32; 3]>,
+    /// Each triangle and its direction.
+    pub tris: Vec<([u32; 3], u16)>,
+    /// Each edge's vertices and its two faces (the first, and the second
+    /// unless it is open).
+    pub edges: Vec<([u32; 2], u16, Option<u16>)>,
+}
+
+/// One shadow model drawn: `ccShadowModel::Draw`'s setup in host floats.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowVolume {
+    pub mesh: std::sync::Arc<VolumeMesh>,
+    /// Stored units (after `ITOF12`) to the world: the object's world
+    /// matrix times the model's scale, column-major ([`ShadowPass::view`]
+    /// takes it on).
+    pub matrix: [f32; 16],
+    /// The light in the model's axes (the lit test) and the stretch an
+    /// unlit vertex is moved by, in stored units.
+    pub light: [f32; 3],
+    pub stretch: [f32; 3],
+    /// The world matrix mirrors: the two windings' counts swap.
+    pub mirrored: bool,
 }
 
 /// A triangle the GS draws into the buffer, as VU1 sent it: x and y in

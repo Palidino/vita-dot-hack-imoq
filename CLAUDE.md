@@ -247,6 +247,22 @@ cloned beside the repo (gitignored).
   town walk's first 300 frames: 29.1 fps without water -> 28.0 (the GPU is
   the limit there; "missed blank" frames). The rest of the walk 29.6 / 30.
   Field_probe matches the wgpu reference. `shot` flag file dumps the
-  screen (docs/development.md). Next: shadows (stencil volumes on the GPU),
-  then the blurs and transitions with the same frame copy.
+  screen (docs/development.md). Next: the blurs and transitions with the
+  same frame copy.
+- Shadows (2026-12-08): `piney_desktop::GPU_SHADOWS` (on in vita-step,
+  `SHADOWS_DRAWN` still off): `Shadows::cast` records each cast as a
+  `piney_draw::ShadowVolume` (mesh as `VolumeMesh`, world x scale matrix,
+  light and stretch in the model's axes, mirrored) in host floats, no box
+  check, no VU1; the pass carries the view (`ShadowPass::view`). The batch
+  keeps such passes in order (`Batch::shadows`, `GlDraw::shadow`).
+  `gl_shadows.rs`: a vertex shader does mc_DrawShadow2/3 (unlit faces
+  stretched, silhouette edges as quads), up to 24 volumes a draw (uniform
+  arrays, `CHUNK`; buffers per run of meshes), counted in the screen's
+  stencil against the depth so far (GREATER), then the screen darkened
+  where the count is not 0 (vitaGL's front faces are GL's back ones), by
+  alpha x darkness, the first group winning. Sharp-edged (the GS's buffer
+  is small and filtered). Field_probe matches the reference (OSMesa now
+  has a stencil). Town walk: 26.7 / 29.4 / 30.0 fps against 28.0 / 29.6 /
+  30.0 without (`noshadows` flag). Cost is CPU: ~0.5 ms step, ~0.9 ms GL
+  on the Vita for ~100 casts.
 

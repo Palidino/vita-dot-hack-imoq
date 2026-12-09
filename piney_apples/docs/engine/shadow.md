@@ -360,6 +360,10 @@ piney_draw                 Cmd::Shadow(ShadowPass), ShadowTri::pixels (the
 piney_gs::shadow           the pass on the GPU: the Z copy, the counts
                            (R16Float, additive), the alpha, the composite
 piney_desktop::soft        the same on the CPU, exactly
+piney_desktop::GPU_SHADOWS the casts recorded unbuilt (piney_draw::
+                           ShadowVolume, host floats, no box check) for a
+                           GPU to stretch and count: vita-step's
+                           gl_shadows (the screen's stencil, sharp-edged)
 piney_world::draw          go_shadows (GO's packets from the area's distant
                            light), char_shadow / shadow_env (ccChar::Draw's
                            alpha and length), cast_shadows (ccObj::Draw's
