@@ -23,7 +23,9 @@ pub struct Stepped {
     pub frame: Arc<Frame>,
     /// The step's time.
     pub step: Duration,
-    pub in_area: bool,
+    /// The World or a stream on the desktop (`Session::in_scene`): drawn
+    /// wide.
+    pub in_scene: bool,
     pub frame_rate: u32,
     /// The archive the batch reads the scene's files from.
     pub overlay: Option<Arc<Archive>>,
@@ -167,7 +169,7 @@ fn run(
         let stepped = Stepped {
             frame,
             step,
-            in_area: session.in_area(),
+            in_scene: session.in_scene(),
             frame_rate: session.frame_rate(),
             overlay: session.archive(),
             title: (n % TITLE_EVERY == 1).then(|| session.title()),

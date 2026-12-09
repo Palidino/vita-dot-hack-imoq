@@ -817,6 +817,11 @@ impl DesktopMode {
         self.st.name_entry.is_some()
     }
 
+    /// Whether a stream the scripts asked for plays (in the engine).
+    pub(crate) fn script_stream(&self) -> bool {
+        self.st.stream.is_some()
+    }
+
     /// Whether a stream plays: the scripts' or an Audio screen movie.
     #[cfg(test)]
     pub(crate) fn streaming(&self) -> bool {

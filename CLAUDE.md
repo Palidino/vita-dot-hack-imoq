@@ -344,3 +344,26 @@ cloned beside the repo (gitignored).
   zoom, the right stick's up/down, could not be done). The TTY prints
   `vita-step: sticks:` when a stick leaves the middle or turns an
   eighth. `playtown` flag file: Mac Anu under the player's control.
+- Cutscenes (2026-12-09), event 4's stream 3 (Orca and Kite walking
+  toward the camera after the chest room): the stream's shadow light runs
+  toward the camera and the volumes stretch ~870 units, past it (w -170).
+  On the PS2 the shadows fall from their feet toward the camera, full
+  length. In gl_shadows: counts below 0 are now cleared (the GS keeps
+  only counts above 0; they had drawn an upright copy of each body), and
+  stretched vertices stop at w 16 (the GS cuts and closes volumes at the
+  near plane). And depth is now linear in two pieces
+  (`soft_batch::depth`, the same in gl_models' and gl_shadows' shaders):
+  GS Z under 2^18 (2D; the title's and desktop's layers a unit or two
+  apart at a few thousand) 2^-24 a unit, apart through `2d - 1` in f32;
+  above (3D, from ~2^20) linear to 2^32, ~128 GS Z a step. The old log2
+  depth bent across long triangles, so those volumes missed the floor
+  (shadows in pieces). Also fixed by it: the town gate's arch and an
+  extra piece of Kite's field shadow (now as the wgpu reference).
+  Bench digests after it (150 frames, GPU=1): batch `ff37936abc9f2831`,
+  verts `1f52a00463cc5c5a`; draws, meshes and buffers unchanged.
+  Wide: `Session::in_scene` (The World, or a script stream on the
+  desktop, e.g. event 4's Skeith and Aura streams) is drawn wide; those
+  were 4:3. field_probe: `STORY=N`, `STREAMS=1`, `PADS=file`, `TAP=K`,
+  `SPARSE=1`, `QUICK=1`, `NOSHADOWS=1`; `cargo test --release -p
+  piney-game record_story_4_stream_3 -- --ignored` writes the dungeon
+  walk to stream 3 as pads (needs `work/infection/infection.iso`).

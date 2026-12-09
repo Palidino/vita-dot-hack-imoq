@@ -410,7 +410,7 @@ fn main() {
         // The pad the game's next step reads.
         *pad_now.lock().unwrap_or_else(|e| e.into_inner()) = raw;
         let tw = std::time::Instant::now();
-        let Ok(game::Stepped { frame, step, in_area, frame_rate, overlay, title: t }) = frames.recv() else {
+        let Ok(game::Stepped { frame, step, in_scene, frame_rate, overlay, title: t }) = frames.recv() else {
             eprintln!("vita-step: the game's thread stopped");
             present::failed();
         };
@@ -458,7 +458,7 @@ fn main() {
             t2 = std::time::Instant::now();
             tris = batch.verts.len() / 3;
             let (g0, built0) = (gpu.times, gpu.built());
-            gpu.draw(&batch, if wide && in_area { present::wide_view() } else { view });
+            gpu.draw(&batch, if wide && in_scene { present::wide_view() } else { view });
             if (frame_no + 1) % 300 == 0 && frame_no < 600 && Path::new(SHOT).exists() {
                 shot(&gpu, frame_no + 1);
             }

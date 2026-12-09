@@ -94,7 +94,8 @@ void finish(vec4 q, vec3 n) {
     float x = (q.x + 0.5 * w) / u_screen.x - w;
     float y = w - (q.y + 0.5 * w) / u_screen.y;
     float gz = clamp(q.z / w, 0.0, 4294967296.0);
-    float d = min(log2(gz + 1.0) / 32.0, 1.0);
+    // soft_batch::depth: linear in two pieces.
+    float d = min(gz < 262144.0 ? gz / 16777216.0 : 0.015625 + (gz - 262144.0) * 2.2920665451074952e-10, 1.0);
     gl_Position = vec4(x * u_wide, y, (2.0 * d - 1.0) * w, w);
     vec4 c;
     if (u_light.x > 0.5) {

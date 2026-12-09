@@ -453,6 +453,34 @@ impl Session {
         Session::in_world(iso, archive, card, state, Some(vm), scene, None)
     }
 
+    /// A new game at story event `n`'s start point (`--mode story:N`,
+    /// `crate::start`): for tools that need a later scene without playing
+    /// up to it.
+    pub fn at_story_event(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>, n: i32) -> Result<Self, String> {
+        let start = crate::start::build(&iso, n)?;
+        Session::resume(iso, archive, card, start.state, start.vm, start.at)
+    }
+
+    /// Event 4's end, for tools: its dungeon blocks 2-8 played by the task
+    /// (every wait over at once), block 8's `mode 3` taken to the desktop,
+    /// where block 9's streams 4-6 (Skeith's coming, the drain, the fade)
+    /// play next, as `event_4_ends_on_the_desktop` reaches them.
+    pub fn event_4_streams(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>) -> Result<Self, String> {
+        let mut start = crate::start::build(&iso, 4)?;
+        let mut h = piney_event::host::LogHost::new(start.state.save.clone());
+        h.game.status = 5;
+        for b in 2..=8 {
+            start.vm.play_block(4, b, &mut h);
+        }
+        start.state.save = h.save;
+        let mut s = Session::resume(iso, archive, card, start.state, start.vm, start.at)?;
+        let _ = Mode::step(&mut s, &Pad::default());
+        let _ = s.take_events();
+        s.world_events(vec![Event::ChangeMode { num: 3, sf: 7 }]);
+        s.change(request::DESKTOP)?;
+        Ok(s)
+    }
+
     /// A game resumed on `state` with the event task `vm` (the story's start
     /// points, `crate::start`): the desktop, the board or The World, the
     /// desktop counted as run since power-on.
@@ -1112,6 +1140,17 @@ impl Session {
     /// story map) rather than the title, the desktop or the top page.
     pub fn in_area(&self) -> bool {
         matches!(self.stage, Stage::Area(_))
+    }
+
+    /// A 3D scene of the game's own: The World, or a stream the scripts play
+    /// on the desktop (event 4's Skeith and Aura, drawn in the engine; not a
+    /// PSS movie). What a wider view can show more of.
+    pub fn in_scene(&self) -> bool {
+        match &self.stage {
+            Stage::Area(_) => true,
+            Stage::Desktop(d) => d.script_stream(),
+            _ => false,
+        }
     }
 
     pub fn set_returns_frames(&mut self, on: bool) {
@@ -5491,6 +5530,42 @@ mod tests {
         static WATCH_STREAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
+    thread_local! {
+        /// [`play_dungeon_events`]' pad reports, when on.
+        static RECORD_PADS: std::cell::RefCell<Option<Vec<Raw>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Story 4's walk in the dungeon up to the end of stream 3 (Aura flying
+    /// through it, Skeith behind), its pad reports written to `PADS_OUT`
+    /// one frame a line (`buttons analog lx ly rx ry`), for vita-step's
+    /// `field_probe STORY=4 PADS=file` to replay: `cargo test --release -p
+    /// piney-game record_story_4_stream_3 -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn record_story_4_stream_3() {
+        let Some(mut s) = story_session(4) else { return };
+        WATCH_STREAMS.with(|w| w.set(true));
+        RECORD_PADS.with(|r| *r.borrow_mut() = Some(Vec::new()));
+        let mut f = 0u64;
+        let (mut after, mut n) = (None, 0u64);
+        play_dungeon_events(&mut s, &mut f, &STORY_4_LEGS, 20000, |s, _, _| {
+            n += 1;
+            let Stage::Area(a) = &s.stage else { return };
+            if after.is_none() && a.calls().iter().any(|c| c.1.starts_with("stream done")) {
+                after = Some(n);
+            }
+        });
+        let pads = RECORD_PADS.with(|r| r.borrow_mut().take()).unwrap();
+        let end = after.map_or(pads.len(), |e| (e as usize + 30).min(pads.len()));
+        let text: String = pads[..end]
+            .iter()
+            .map(|r| format!("{} {} {} {} {} {}\n", r.buttons.0, u8::from(r.analog), r.lx, r.ly, r.rx, r.ry))
+            .collect();
+        let out = std::env::var("PADS_OUT").unwrap_or_else(|_| "story4_pads.txt".into());
+        std::fs::write(&out, text).unwrap();
+        eprintln!("{end} frames (stream done at {after:?}) to {out}");
+    }
+
     /// [`play_dungeon`], `each` also seeing the frame's events.
     fn play_dungeon_events(
         s: &mut Session,
@@ -5628,6 +5703,11 @@ mod tests {
             let raw =
                 if watch { Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() } } else { raw };
             pad.read(&raw);
+            RECORD_PADS.with(|r| {
+                if let Some(v) = r.borrow_mut().as_mut() {
+                    v.push(raw);
+                }
+            });
             let frame = s.step(&pad);
             let events = s.take_events();
             each(s, &frame, &events);
