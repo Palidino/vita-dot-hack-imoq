@@ -180,8 +180,6 @@ cloned beside the repo (gitignored).
    read whole.
 3. Sound (piney-audio's mixer rendered headless into sceAudio), then the
    frame-buffer effects.
-4. Unused leftovers of the title-only stepper in `port/vita-step` (`src/`,
-   `Cargo.toml`, patches, `game.iso`) can go.
 - Sound (2026-12-08): `crates/vita-step/src/sound.rs`. piney-audio's
   mixer (`Audio::headless`, no cpal) renders on core 1 at priority 64
   into an sceAudioOut port (256-sample grains, the mixer locked 64 at a

@@ -32,7 +32,7 @@ Not done yet:
 - A PS Vita or PS TV with [HENkaku / Ensō](https://vita.hacks.guide/)
   (taiHEN) and [VitaShell](https://github.com/TheOfficialFloW/VitaShell)
 - `libshacccg.suprx` at `ur0:data/libshacccg.suprx`, which vitaGL needs to
-  compile shaders. [ShaRKF00D](https://github.com/Rinnegatamante/ShaRKF00D)
+  compile shaders. [ShaRKF00D](https://github.com/OsirizX/ShaRKF00D)
   extracts it on the console.
 - A disc image (`.iso`) of the North American **.hack//Infection**
   (SLUS-20267), dumped from a disc you own. It is about 2.6 GB.
@@ -105,5 +105,9 @@ affiliated with or endorsed by them, and contains none of the game's data.
 
 ## License
 
-piney apples is licensed under MIT OR Apache-2.0 (see
+This repository's own files (everything outside `piney_apples/`) are
+released into the public domain under the [Unlicense](LICENSE): use them
+for anything, no conditions.
+
+piney apples (`piney_apples/`) is licensed under MIT OR Apache-2.0 (see
 `piney_apples/LICENSE-MIT` and `piney_apples/LICENSE-APACHE`).

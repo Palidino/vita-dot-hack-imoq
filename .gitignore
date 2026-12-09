@@ -4,17 +4,12 @@ vita-agent-use/
 modules/
 .src/
 
-# Sample and presenter build output, including .vpk files.
-samples/hello/build/
-port/presenter/build/
-
 # The game disc and anything extracted from it.
 disc/
 tools/__pycache__/
 *.iso
 
 port/vita-step/build/
-port/vita-hello/
 
 # macOS folder metadata.
 .DS_Store
