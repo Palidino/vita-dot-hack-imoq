@@ -65,6 +65,16 @@ const OPENING: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/opening" }
 /// Before [`OPENING`].
 const TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/town" } else { "/tmp/dothack-town" };
 
+/// When this file is there, the game starts in story area 14's field
+/// (`Session::new_game_in_field`) with Kite walking as in [`TOWN`]: the
+/// field's depth shades (a blur of the far picture) draw every frame.
+/// Before [`TOWN`].
+const FIELD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/field" } else { "/tmp/dothack-field" };
+
+/// Flag file: primitives textured from the picture (blurs, transitions)
+/// not drawn, for timing them (`soft::batch::DRAW_FRAME_READS`).
+const NO_READS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/noreads" } else { "/tmp/dothack-noreads" };
+
 /// Flag file: the screen written as raw 960 x 544 RGBA beside it at frames
 /// 300 and 600 (`shot-NNNNNN.rgba`; `screen capture` sees nothing once vitaGL draws).
 const SHOT: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/shot" } else { "/tmp/dothack-shot" };
@@ -276,6 +286,7 @@ fn skip_undrawn() {
     piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
     // The shadow volumes go to the GPU unbuilt (gl_shadows) instead.
     piney_desktop::GPU_SHADOWS.store(!Path::new(NO_SHADOWS).exists(), Relaxed);
+    piney_desktop::soft::batch::DRAW_FRAME_READS.store(!Path::new(NO_READS).exists(), Relaxed);
     // Timing pieces of them: `shadow-skipN` (gl_draw's shadows::SKIP).
     for n in 1..4u8 {
         if Path::new(&format!("{NO_SHADOWS}-skip{n}")).exists() {
@@ -388,7 +399,7 @@ fn main() {
     let mut slow_gl = 0;
     let mut pad = Pad::default();
     let mut stats = Stats::default();
-    let walk = Path::new(TOWN).exists();
+    let walk = Path::new(TOWN).exists() || Path::new(FIELD).exists();
     let mut frame_no = 0u64;
     let mut checked = false;
     let mut copies_before = 0;
@@ -720,7 +731,9 @@ fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     // Every file the game reads from here on is read for drawing too, as
     // the game reads it (see the frame loop).
     piney_data::archive::NOTE_INFLATED.store(true, std::sync::atomic::Ordering::Relaxed);
-    let session = if Path::new(TOWN).exists() {
+    let session = if Path::new(FIELD).exists() {
+        Session::new_game_in_field(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)), 14)?
+    } else if Path::new(TOWN).exists() {
         Session::new_game_in_town(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?
     } else if Path::new(OPENING).exists() {
         Session::new_game_opening(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?

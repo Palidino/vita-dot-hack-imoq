@@ -17,13 +17,14 @@ Early and in progress. Working on a real console:
 - The logos, the opening movie and the title (movies at 60 fps)
 - New Game: the ALTIMIT boot sequence, name entry and the desktop
 - The World: the Mac Anu town and its cutscenes at 30 fps, in widescreen
-  (the HUD moves to the screen's edges), with fog, the towns' water and
-  the characters' shadows
+  (the HUD moves to the screen's edges), with fog, the towns' water, the
+  characters' shadows and the effects that read back the screen (the
+  fields' distance blur, the menu's screen noise)
 - Music, sound effects and voices
 
 Not done yet:
 
-- Screen effects that read back the frame (blurs, screen transitions)
+- The fields run at about 9 fps on the Vita (the town holds 30)
 - Saving and loading has not been tested on the Vita
 - Much of the game past the first town has not been played on the Vita
 

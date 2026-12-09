@@ -46,6 +46,10 @@ required-features = ["osmesa"]
 name = "field_probe"
 required-features = ["osmesa"]
 
+[[example]]
+name = "read_probe"
+required-features = ["osmesa"]
+
 [package.metadata.vita]
 title_id = "DHACK0003"
 title_name = "Infection"

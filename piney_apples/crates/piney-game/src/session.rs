@@ -430,6 +430,19 @@ impl Session {
         Session::in_world(iso, archive, card, state, None, scene, None)
     }
 
+    /// A new game in story area `n`'s field (as `field:N` starts it), with
+    /// no event task: for tools that need a field without the story's way
+    /// there.
+    pub fn new_game_in_field(iso: PathBuf, archive: Arc<Archive>, card: Option<PathBuf>, n: i32) -> Result<Self, String> {
+        let mut disc = piney_data::iso::Iso::open(&iso).map_err(|e| format!("{}: {e}", iso.display()))?;
+        let mut state = crate::world::new_game_state(&mut disc)?;
+        let mut scene = piney_world::area::Scene::log_in(&mut state.save);
+        let crisis = state.save.u8(piney_data::save::offset::CRISIS) != 0;
+        let world_man = crate::area::story_world_man(&mut disc, n, crisis)?;
+        scene.change_scene(1, scene.town, n, -1, -1, -1, &mut state.save);
+        Session::in_world(iso, archive, card, state, None, scene, Some(world_man))
+    }
+
     /// A new game's first Log in with the story's event task: the opening
     /// cutscene in the first town (event 2 on Infection), as the desktop's
     /// way there reaches it.

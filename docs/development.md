@@ -71,7 +71,9 @@ ones not in use somewhere else (`ux0:data/dothack/flags/`).
 | `narrow` | The World in 4:3 instead of widescreen |
 | `opening` | Boot straight into the Mac Anu opening cutscene |
 | `town` | Boot into Mac Anu with Kite running forward (a repeatable walk for timing) |
+| `field` | Boot into story area 14's field with Kite running forward (the field's distance blur draws every frame); before `town` |
 | `shot` | Write the screen as raw 960 x 544 RGBA to `ux0:data/dothack/shot-000300.rgba` and `-000600.rgba` (`screen capture` sees nothing once vitaGL draws); `ffmpeg -f rawvideo -pix_fmt rgba -s 960x544 -i shot-000300.rgba shot.png` |
+| `noreads` | Primitives that read back the screen (blurs, the menu's noise) not drawn, for timing them |
 | `noshadows` | No shadows (for timing them); `noshadows-skip1`, `-skip2` and `-skip3` keep them but skip drawing the volumes, the darkening, or both |
 | `bench` | At boot, time plain operations and 150 opening frames; per-frame profiling lines; draw one frame of each model kind on the GPU and the CPU and print the pixels that differ |
 
@@ -84,7 +86,9 @@ The examples in `crates/vita-step/examples/` run the same code on a PC:
 | `step_profile` | The town walk's game state, to compare across changes |
 | `batch_probe` | A digest of the batched frames |
 | `bench` | The host side of the console's `bench` run, with the same digests |
-| `field_probe` | `gl_draw` beside the wgpu renderer in the town (OSMesa) |
+| `field_probe` | `gl_draw` beside the wgpu renderer in the town (OSMesa); `FIELD=N` in story area N's field, `OPENING=1` in the opening cutscene |
+| `read_probe` | Primitives that read back the screen (the menu's noise, the fields' depth shades) against the CPU GS (OSMesa) |
+| `effects_probe` | Which screen-reading effects, shadows and fog a scene uses (`town`, `opening`, `title`, `field:N`) |
 | `gl_probe` | `gl_draw` against the CPU GS (OSMesa, `--features osmesa`) |
 | `movie_probe` | Digests of every movie picture and its sound; `STREAM=1` reads as the console does |
 | `movie_gl_probe` | The GPU colour conversion against the CPU's (OSMesa) |
@@ -120,6 +124,9 @@ Homebrew on macOS).
 - Moving the shadows' per-object matrix work out of the step and off the
   CPU mattered more than draw calls: merging ~100 volume draws into ~5
   saved nothing measurable; a 16-corner screen box per volume cost 0.9 ms.
+- A copy of the screen is a vitaGL blit into a texture's framebuffer.
+  The copies the game samples without their alpha are RGB textures, so
+  the texture's alpha reads 1 and the blend's weight is the vertex's.
 - `sceAudioOutOutput` plays from the buffer it was handed after it
   returns: alternate two buffers.
 - Floating-point dependency chains are 50-75x slower than on a desktop

@@ -17,9 +17,15 @@
 //! - depth: GS Z is 32 bits, larger nearer; depth here keeps that way round
 //!   ([`depth`]), cleared to 0, GEQUAL / GREATER passing.
 //!
-//! Not drawn yet (counted in [`Batch::skipped`]): primitives textured from the
-//! frame buffer itself (the blurs and screen transitions) and the shadow
-//! pass. Models carry their fog ([`MeshDraw::fog`]) for the GPU to apply;
+//! Primitives textured from the picture itself (the field's depth shades,
+//! the field menu's raster noise, the boss fights' feedback, the streams'
+//! shades) are draws marked [`GlDraw::read`]: the drawing side copies the
+//! window before them ([`GlDraw::copy`]) or keeps the last frame's, and
+//! their texture coordinates are fractions of the frame. A region read
+//! with REGION_REPEAT (the ending's blocks) is read as a plain region.
+//! Shadow passes are left to the GPU when they carry volumes
+//! ([`GlDraw::shadow`]); without, they are not drawn (counted in
+//! [`Batch::skipped`]). Models carry their fog ([`MeshDraw::fog`]) for the GPU to apply;
 //! primitives' fog is not applied. A model textured with the frame
 //! point-sampled small (the towns' water, [`TexRef::SampledFrame`]) is a
 //! [`MeshDraw`] with [`MeshDraw::frame_uv`]: the drawing side copies the
@@ -138,6 +144,36 @@ pub struct GlBlend {
 /// (not in [`Batch::textures`]: the drawing side makes it).
 pub const FRAME_COPY: u64 = 0xf4a3_e000_c0b1_0001;
 
+/// [`GlTex::key`] of a draw that samples the picture itself
+/// ([`GlDraw::read`]; not in [`Batch::textures`]: the drawing side copies
+/// it).
+pub const FRAME_READ: u64 = 0xf4a3_e000_c0b1_0002;
+
+/// Whether primitives textured from the picture are drawn ([`FrameRead`]);
+/// off, they are skipped as before.
+pub static DRAW_FRAME_READS: AtomicBool = AtomicBool::new(true);
+
+/// What of the picture a primitive is textured with, for the drawing side
+/// to copy before it draws ([`GlDraw::read`]). Its texture coordinates are
+/// fractions of the frame, (0, 0) the top left: the copy is of the window
+/// the frame is drawn in, so a primitive reading it is drawn over the
+/// whole window (not kept to the frame's shape when wide).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameRead {
+    /// The picture so far ([`TexRef::FrameBuffer`]); copied when the draw
+    /// says ([`GlDraw::copy`]), else the copy before is still good (the
+    /// raster noise's rows: nothing else drawn since, and none of the rows
+    /// read were drawn since).
+    Current,
+    /// The picture so far resampled to `width` x `height`, bilinear
+    /// ([`TexRef::ScaledFrame`]: the field's depth shades, a blur).
+    Scaled { width: u16, height: u16 },
+    /// The last frame's finished picture ([`TexRef::PreviousFrame`]: the
+    /// boss fights' feedback); not drawn on a frame after one that did not
+    /// read it, whose picture the drawing side did not keep.
+    Previous,
+}
+
 /// A model drawn with the frame point-sampled into a small texture
 /// ([`TexRef::SampledFrame`]) and its screen points as texture coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +226,10 @@ pub struct GlDraw {
     pub mesh: Option<usize>,
     /// Or [`Batch::shadows`]' pass of that index (the state unused).
     pub shadow: Option<usize>,
+    /// The picture this run samples ([`FRAME_READ`]).
+    pub read: Option<FrameRead>,
+    /// The picture is copied before this run draws.
+    pub copy: bool,
 }
 
 /// One model mmat the GPU places, lights and projects itself (the vertex
@@ -624,6 +664,17 @@ struct Builder<'a> {
     /// draws hundreds of sprites out of the same uploads, and hashing their
     /// texels for every one cost ~0.9 s a frame on the Vita.
     upload_keys: HashMap<u32, Option<u64>>,
+    /// The picture the primitive being turned samples, for [`Builder::push`]
+    /// to mark its draws with.
+    reading: Option<FrameRead>,
+    /// The next triangle starts a draw of its own (a primitive that reads
+    /// the picture).
+    new_run: bool,
+    /// That draw copies the picture first.
+    copy_next: bool,
+    /// The frame rows the draws reading the picture so far have covered
+    /// since it was copied.
+    read_rows: Option<(f32, f32)>,
 }
 
 /// A [`MeshDraw`] for each mmat of `stem`'s models, keyed as an unmorphed
@@ -819,9 +870,17 @@ impl<'a> Builder<'a> {
     fn push(&mut self, state: &GlState, v: [GlVertex; 3]) {
         let first = self.batch.verts.len();
         self.batch.verts.extend(v);
+        let new_run = std::mem::take(&mut self.new_run);
         match self.batch.draws.last_mut() {
-            Some(d) if d.mesh.is_none() && d.state == *state && d.first + d.count == first => d.count += 3,
-            _ => self.batch.draws.push(GlDraw { state: *state, first, count: 3, mesh: None, shadow: None }),
+            Some(d)
+                if !new_run && d.mesh.is_none() && d.read == self.reading && d.state == *state && d.first + d.count == first =>
+            {
+                d.count += 3
+            }
+            _ => {
+                let (read, copy) = (self.reading, std::mem::take(&mut self.copy_next));
+                self.batch.draws.push(GlDraw { state: *state, first, count: 3, mesh: None, shadow: None, read, copy })
+            }
         }
     }
 
@@ -897,6 +956,9 @@ impl<'a> Builder<'a> {
     fn prim(&mut self, p: &'a Prim, frame: &'a Frame, assets: &mut Assets) {
         let mut size = (1.0, 1.0);
         let mut func = None;
+        let mut read = None;
+        let mut offset = (0.0, 0.0);
+        let mut region_wrap = None;
         let tex = match &p.state.texture {
             None => None,
             Some(t) => {
@@ -920,6 +982,28 @@ impl<'a> Builder<'a> {
                             .or_insert_with(|| u.map(|u| hash_of(&(1u8, u.width, u.height, u.format, &u.pixels, &u.clut))));
                         key.and_then(|k| self.texture(k, opaque, region, || u.map(Src::Upload)))
                     }
+                    _ if !DRAW_FRAME_READS.load(Ordering::Relaxed) => None,
+                    &TexRef::FrameBuffer { x, y, width, height } => {
+                        // Texels of the region: the frame's pixels from
+                        // (x, y), each sprite's wrapped into the region
+                        // when it repeats.
+                        (read, offset) = (Some(FrameRead::Current), (f32::from(x), f32::from(y)));
+                        if t.wrap == Wrap::Repeat {
+                            region_wrap = Some((f32::from(width.max(1)), f32::from(height.max(1))));
+                        }
+                        size = (self.width, self.height);
+                        Some(FRAME_READ)
+                    }
+                    &TexRef::ScaledFrame { width, height } => {
+                        read = Some(FrameRead::Scaled { width, height });
+                        size = (f32::from(width.max(1)), f32::from(height.max(1)));
+                        Some(FRAME_READ)
+                    }
+                    TexRef::PreviousFrame => {
+                        read = Some(FrameRead::Previous);
+                        size = (self.width, self.height);
+                        Some(FRAME_READ)
+                    }
                     _ => None,
                 };
                 let Some(key) = key else {
@@ -940,7 +1024,24 @@ impl<'a> Builder<'a> {
             v: q.v,
             c: Self::colour(q.rgba.0, func, fixed_alpha(&p.state)),
         };
-        let vs: Vec<Pre> = p.verts.iter().map(pre).collect();
+        let mut vs: Vec<Pre> = p.verts.iter().map(pre).collect();
+        if read == Some(FrameRead::Current) {
+            // A repeating region's texels wrapped a sprite at a time (the
+            // raster noise reads row `y + r` of a 32-row region as its row
+            // `r mod 32`), then made the frame's.
+            if let (Some((w, h)), PrimKind::Sprite) = (region_wrap, p.kind) {
+                for pair in vs.chunks_exact_mut(2) {
+                    let du = (pair[0].u.min(pair[1].u) / w).floor() * w;
+                    let dv = (pair[0].v.min(pair[1].v) / h).floor() * h;
+                    for q in pair {
+                        (q.u, q.v) = (q.u - du, q.v - dv);
+                    }
+                }
+            }
+            for q in &mut vs {
+                (q.u, q.v) = (q.u + offset.0, q.v + offset.1);
+            }
+        }
         // Flat shading takes the last vertex's colour, as the GS does.
         let flat = |mut t: [Pre; 3]| {
             if !p.gouraud {
@@ -966,7 +1067,34 @@ impl<'a> Builder<'a> {
             PrimKind::Strip => tris.extend((2..vs.len()).map(|i| flat([vs[i - 2], vs[i - 1], vs[i]]))),
             PrimKind::Fan => tris.extend((2..vs.len()).map(|i| flat([vs[0], vs[i - 1], vs[i]]))),
         }
+        // A primitive reading the picture copies it before it draws, but
+        // for one reading the picture so far right after another whose
+        // rows it does not read (the raster noise's bands, eight a frame).
+        let rows = |vs: &[Pre]| vs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), q| (lo.min(q.y), hi.max(q.y)));
+        let copy = match (read, p.state.texture.as_ref().map(|t| &t.tex)) {
+            (Some(FrameRead::Current), Some(&TexRef::FrameBuffer { y, height, .. })) => {
+                let (top, bottom) = (f32::from(y), f32::from(y) + f32::from(height));
+                let after_read = self.batch.draws.last().is_some_and(|d| d.read == Some(FrameRead::Current));
+                let clean = self.read_rows.is_some_and(|(lo, hi)| hi <= top || lo >= bottom);
+                !(after_read && clean)
+            }
+            (Some(FrameRead::Scaled { .. }), _) => true,
+            _ => false,
+        };
+        if copy {
+            self.read_rows = None;
+        }
+        if read == Some(FrameRead::Current) {
+            let (lo, hi) = rows(&vs);
+            self.read_rows = Some(self.read_rows.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+        }
+        self.new_run = read.is_some();
+        self.copy_next = copy;
+        self.reading = read;
         self.emit(&states, &tris, size);
+        self.reading = None;
+        self.new_run = false;
+        self.copy_next = false;
     }
 
     /// A model's mmats as the desktop's GPU renderer makes them
@@ -1188,7 +1316,7 @@ impl<'a> Builder<'a> {
                     _ => states.len(),
                 };
                 for st in &states[..passes] {
-                    self.batch.draws.push(GlDraw { state: *st, first: 0, count: 0, mesh: Some(index), shadow: None });
+                    self.batch.draws.push(GlDraw { state: *st, first: 0, count: 0, mesh: Some(index), shadow: None, read: None, copy: false });
                 }
                 continue;
             }
@@ -1283,7 +1411,7 @@ impl<'a> Builder<'a> {
             colour_write: true,
             scissor: Scissor { x0: 0, y0: 0, x1: w.saturating_sub(1), y1: h.saturating_sub(1) },
         };
-        self.batch.draws.push(GlDraw { state, first: 0, count: 0, mesh: None, shadow: Some(self.batch.shadows.len()) });
+        self.batch.draws.push(GlDraw { state, first: 0, count: 0, mesh: None, shadow: Some(self.batch.shadows.len()), read: None, copy: false });
         self.batch.shadows.push(s);
     }
 }
@@ -1317,6 +1445,10 @@ pub fn batch_with<'a>(frame: &'a Frame, assets: &mut Assets, gpu_models: bool) -
         },
         seen: HashMap::new(),
         upload_keys: HashMap::new(),
+        reading: None,
+        new_run: false,
+        copy_next: false,
+        read_rows: None,
     };
     for cmd in &frame.cmds {
         match cmd {

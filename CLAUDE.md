@@ -20,7 +20,7 @@ cloned beside the repo (gitignored).
   with fixed-function GL (vitaGL on the Vita). Checked on Linux against the CPU
   GS through OSMesa (`examples/gl_probe.rs`, `--features osmesa`): title,
   ALTIMIT boot stream and name entry match.
-- Not done: frame-buffer effects (blur, transitions), shadows, fog.
+- Done since: fog, water, shadows, frame-buffer effects (see below).
 - Runs on the console (2026-12-07): logos, opening movie, title, New Game,
   the ALTIMIT stream, name entry, the desktop. Not yet into The World.
   vitaGL r1539 has every GL call gl_draw.rs uses.
@@ -245,8 +245,7 @@ cloned beside the repo (gitignored).
   town walk's first 300 frames: 29.1 fps without water -> 28.0 (the GPU is
   the limit there; "missed blank" frames). The rest of the walk 29.6 / 30.
   Field_probe matches the wgpu reference. `shot` flag file dumps the
-  screen (docs/development.md). Next: the blurs and transitions with the
-  same frame copy.
+  screen (docs/development.md).
 - Shadows (2026-12-08): `piney_desktop::GPU_SHADOWS` (on in vita-step,
   `SHADOWS_DRAWN` still off): `Shadows::cast` records each cast as a
   `piney_draw::ShadowVolume` (mesh as `VolumeMesh`, world x scale matrix,
@@ -263,4 +262,25 @@ cloned beside the repo (gitignored).
   has a stencil). Town walk: 26.7 / 29.4 / 30.0 fps against 28.0 / 29.6 /
   30.0 without (`noshadows` flag). Cost is CPU: ~0.5 ms step, ~0.9 ms GL
   on the Vita for ~100 casts.
-
+- Frame reads (2026-12-08): prims textured from the picture
+  (`FrameBuffer`, `ScaledFrame`, `PreviousFrame`) are batch draws with
+  `GlDraw::read` (`soft::batch::FrameRead`) and texture coordinates as
+  fractions of the frame; gl_draw blits the window into RGB textures
+  (alpha reads 1: every such prim has `use_alpha` off) before the draw
+  (`GlDraw::copy`), flips v, and draws them across the whole window when
+  wide. Scaled: one bilinear blit to the size (more across when wide).
+  Current: the raster noise's bands share a copy unless they read rows
+  drawn since it (4 copies for 8 bands); a repeating region's texels wrap
+  a sprite at a time (a band's row r is its region's row r mod 32).
+  Previous: the window is kept at the end of a frame that read it, so the
+  first frame of a feedback effect goes without. `DRAW_FRAME_READS` /
+  `noreads` flag turn it off. Checks: `examples/read_probe.rs` (noise and
+  depth shades against the CPU GS, OSMesa: only edge pixels differ),
+  `field_probe FIELD=14` against wgpu (the depth shades match). Vita:
+  `field` flag file boots story area 14's field walking
+  (`Session::new_game_in_field`); the depth shades cost ~0.9 ms GL there.
+  Town walk unchanged (26.6 / 29.5 / 30.0). Not exact: REGION_REPEAT
+  regions (the ending's `Sampling::shade` blocks).
+- The fields are slow on the Vita: field 14 runs 9 fps, step 22 / batch
+  61 / gl 18 ms, with or without the blur (the town's batch is 6 ms).
+  Next: find what in a field's batch stays on the CPU.

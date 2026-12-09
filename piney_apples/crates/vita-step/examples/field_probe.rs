@@ -5,7 +5,8 @@
 //! frames written beside the desktop's own wgpu renderer's picture of the
 //! same frame (`piney_gs::Gs`, the reference): `NNNNNN_gl.png`,
 //! `NNNNNN_ref.png`. Kite walks forward from `WALK` on, so the town's
-//! people come into view.
+//! people come into view. `OPENING=1` starts in the opening cutscene,
+//! `FIELD=N` in story area N's field (`Session::new_game_in_field`).
 //!
 //! LIBRARY_PATH=/opt/homebrew/lib PINEY_HOME=DIR cargo run -p vita-step \
 //!     --features osmesa --example field_probe --release -- DISC.iso OUT_DIR [FRAMES] [EVERY] [WALK]
@@ -89,8 +90,16 @@ fn main() {
     let (at, len) = iso.span("DATA/DATA.BIN").expect("DATA.BIN");
     let archive = Arc::new(Archive::open_image(&disc, at, len).expect("archive"));
     let _ = ARCHIVE.set(archive.clone());
-    let start = if std::env::var_os("OPENING").is_some() { Session::new_game_opening } else { Session::new_game_in_town };
-    let mut session = start(disc.clone(), archive.clone(), None).unwrap_or_else(|e| panic!("in town: {e}"));
+    if std::env::var_os("NOREADS").is_some() {
+        piney_desktop::soft::batch::DRAW_FRAME_READS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    let field: Option<i32> = std::env::var("FIELD").ok().map(|n| n.parse().expect("FIELD=N"));
+    let mut session = match field {
+        Some(n) => Session::new_game_in_field(disc.clone(), archive.clone(), None, n),
+        None if std::env::var_os("OPENING").is_some() => Session::new_game_opening(disc.clone(), archive.clone(), None),
+        None => Session::new_game_in_town(disc.clone(), archive.clone(), None),
+    }
+    .unwrap_or_else(|e| panic!("start: {e}"));
     let mut assets = Assets::new(archive.clone());
     let mut gl = gl_draw::Renderer::default();
     let mut gs = piney_gs::Gs::headless(piney_gs::Assets::new(archive)).unwrap_or_else(|e| panic!("wgpu: {e}"));

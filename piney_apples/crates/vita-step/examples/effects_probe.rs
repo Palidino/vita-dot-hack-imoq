@@ -3,7 +3,7 @@
 //! (prims' and models' constant fog, models' depth fog), counted over a
 //! run of the town walk, the opening cutscene or the title from power-on.
 //!
-//! cargo run -p vita-step --example effects_probe --release -- DISC.iso [FRAMES] [town|opening|title]
+//! cargo run -p vita-step --example effects_probe --release -- DISC.iso [FRAMES] [town|opening|title|field:N]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ fn frame_kind(t: &TexRef) -> Option<&'static str> {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: effects_probe DISC.iso [FRAMES] [town|opening|title]";
+    let usage = "usage: effects_probe DISC.iso [FRAMES] [town|opening|title|field:N]";
     let disc = PathBuf::from(args.next().expect(usage));
     let frames: u32 = args.next().map_or(1200, |n| n.parse().expect(usage));
     let scene = args.next().unwrap_or_else(|| "town".into());
@@ -40,6 +40,10 @@ fn main() {
     let mut session = match scene.as_str() {
         "opening" => Session::new_game_opening(disc.clone(), archive, None),
         "title" => Session::after_logos(disc.clone(), archive, true, Some(card), true, 0, None),
+        f if f.starts_with("field:") => {
+            let n = f[6..].parse().expect(usage);
+            Session::new_game_in_field(disc.clone(), archive, None, n)
+        }
         _ => Session::new_game_in_town(disc.clone(), archive, None),
     }
     .unwrap_or_else(|e| panic!("start: {e}"));
@@ -48,7 +52,7 @@ fn main() {
     let mut seen: BTreeMap<String, (u32, u64)> = BTreeMap::new();
     let mut first: BTreeMap<String, (u32, String)> = BTreeMap::new();
     for n in 1..=frames {
-        let ly = if scene == "town" { 0 } else { 128 };
+        let ly = if scene == "town" || scene.starts_with("field:") { 0 } else { 128 };
         // The title: START now and then, to go on into New Game.
         let start = scene == "title" && n % 240 == 0;
         let buttons = piney_input::Buttons(if start { 0x0800 } else { 0 });

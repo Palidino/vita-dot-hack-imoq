@@ -19,12 +19,18 @@
 //! when told to, so a frame that copies stores it in the scene before the
 //! copy and loads it in the scene after ([`keep_depth`]); without them the
 //! rest of the frame's depth-tested draws failed on the console.
+//!
+//! A primitive textured from the picture (`FrameRead`: the depth shades,
+//! the raster noise, feedback) samples an RGB copy of the window made the
+//! same way: before the draw when it says (the batch's `GlDraw::copy`),
+//! resampled to its size when scaled, or for the last frame's picture the
+//! window kept at the end of a frame that read it.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use piney_desktop::soft::batch::{Batch, Equation, FRAME_COPY, Factor, GlBlend, GlState, GlVertex};
+use piney_desktop::soft::batch::{Batch, Equation, FRAME_COPY, FRAME_READ, Factor, FrameRead, GlBlend, GlState, GlVertex};
 use piney_draw::{Compare, ZTest};
 
 #[path = "gl_models.rs"]
@@ -182,6 +188,7 @@ const GL_TEXTURE_ENV: u32 = 0x2300;
 const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
 const GL_MODULATE: i32 = 0x2100;
 const GL_RGBA: u32 = 0x1908;
+const GL_RGB: u32 = 0x1907;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_FLOAT: u32 = 0x1406;
 const GL_VERTEX_ARRAY: u32 = 0x8074;
@@ -209,6 +216,24 @@ impl Viewport {
     pub fn wide_scale(&self) -> f32 {
         self.wide.map_or(1.0, |(w, _)| self.w as f32 / w as f32)
     }
+}
+
+/// The copies of the picture the frame makes while it draws: the water's
+/// (one a model), and the [`FrameRead`] draws' ([`GlDraw::copy`]).
+fn copies_in(b: &Batch) -> usize {
+    let mut n = 0;
+    let mut copied = None;
+    for d in &b.draws {
+        if let Some(m) = d.mesh
+            && b.meshes[m].frame_uv.is_some_and(|f| f.copy)
+            && copied != Some(m)
+        {
+            copied = Some(m);
+            n += 1;
+        }
+        n += usize::from(d.copy && matches!(d.read, Some(FrameRead::Current | FrameRead::Scaled { .. })));
+    }
+    n
 }
 
 /// Whether clip-space triangle `t` is 2D and spans the frame's whole
@@ -249,6 +274,16 @@ pub struct Renderer {
     pub shadows: shadows::Shadows,
     /// What [`keep_depth`] was last set to.
     keeping_depth: (bool, bool),
+    /// The copies [`FrameRead`] draws sample (RGB: the GS ignores their
+    /// alpha): the picture so far, it resampled by size, and the last
+    /// frame's, which is kept only after a frame that read it.
+    read_current: Option<(u32, u32, i32, i32)>,
+    read_scaled: Vec<(u32, u32, i32, i32)>,
+    read_previous: Option<(u32, u32, i32, i32)>,
+    /// The last frame's picture is in `read_previous`.
+    previous_kept: bool,
+    /// The copy the next FRAME_READ texture binds.
+    read_tex: u32,
 }
 
 /// [`Renderer::times`].
@@ -374,8 +409,8 @@ impl Renderer {
         unsafe {
             // Before the clear, which begins the frame's first scene: stored
             // when the frame copies.
-            let copies = b.meshes.iter().any(|m| m.frame_uv.is_some_and(|f| f.copy));
-            self.keep_depth(false, copies);
+            let mut copies = copies_in(b);
+            self.keep_depth(false, copies > 0);
             glMatrixMode(GL_PROJECTION);
             glLoadIdentity();
             glMatrixMode(GL_MODELVIEW);
@@ -412,11 +447,25 @@ impl Renderer {
                 return;
             }
             let stride = std::mem::size_of::<GlVertex>() as i32;
-            let base = if view.wide.is_some() {
+            let reads = b.draws.iter().any(|d| d.read.is_some());
+            let base = if view.wide.is_some() || reads {
                 self.wide_verts.clear();
                 self.wide_verts.extend_from_slice(&b.verts);
                 for d in b.draws.iter().filter(|d| d.mesh.is_none() && d.shadow.is_none()) {
                     let run = &mut self.wide_verts[d.first..d.first + d.count];
+                    if d.read.is_some() {
+                        // The copies span the window and are stored bottom
+                        // up; such a draw spans the window too.
+                        if models::FRAME_COPY_FLIPPED {
+                            for v in run {
+                                v.uv[1] = 1.0 - v.uv[1];
+                            }
+                        }
+                        continue;
+                    }
+                    if view.wide.is_none() {
+                        continue;
+                    }
                     for t in run.chunks_exact_mut(3) {
                         if d.state.tex.is_some() || !spans_frame(t) {
                             for v in t {
@@ -466,8 +515,49 @@ impl Renderer {
                     }
                     // Another copy later this frame needs the depth stored
                     // again.
-                    let more = b.meshes[i + 1..].iter().any(|m| m.frame_uv.is_some_and(|f| f.copy));
-                    self.copy_frame(f, (wx, wy, ww, wh), view, more);
+                    copies = copies.saturating_sub(1);
+                    self.copy_frame(f, (wx, wy, ww, wh), view, copies > 0);
+                    self.last = None;
+                }
+                if let Some(read) = d.read {
+                    if in_models {
+                        self.models.end();
+                        glEnableClientState(GL_VERTEX_ARRAY);
+                        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                        glEnableClientState(GL_COLOR_ARRAY);
+                        in_models = false;
+                    }
+                    let window = (wx, wy, ww, wh);
+                    let copied = match read {
+                        FrameRead::Current if !d.copy => self.read_current,
+                        FrameRead::Current => {
+                            copies = copies.saturating_sub(1);
+                            let mut c = self.read_current;
+                            self.blit_window(&mut c, ww, wh, window, false, copies > 0);
+                            self.read_current = c;
+                            c
+                        }
+                        FrameRead::Scaled { width, height } => {
+                            copies = copies.saturating_sub(1);
+                            // Wide, more across at the same spacing.
+                            let cw = ((i32::from(width.max(1)) * ww) as f32 / view.w.max(1) as f32).round() as i32;
+                            let ch = i32::from(height.max(1));
+                            let (cw, ch) = (cw.max(1), ch);
+                            let at = self.read_scaled.iter().position(|c| (c.2, c.3) == (cw, ch));
+                            let mut c = at.map(|i| self.read_scaled[i]);
+                            self.blit_window(&mut c, cw, ch, window, true, copies > 0);
+                            match (at, c) {
+                                (Some(i), Some(c)) => self.read_scaled[i] = c,
+                                (None, Some(c)) => self.read_scaled.push(c),
+                                _ => {}
+                            }
+                            c
+                        }
+                        FrameRead::Previous if self.previous_kept => self.read_previous,
+                        FrameRead::Previous => None,
+                    };
+                    let Some((tex, ..)) = copied else { continue };
+                    self.read_tex = tex;
                     self.last = None;
                 }
                 if let Some(si) = d.shadow {
@@ -519,6 +609,14 @@ impl Renderer {
             }
             glColorMask(1, 1, 1, 1);
             glDepthMask(1);
+            // The picture kept for the next frame's PreviousFrame draws.
+            self.previous_kept = false;
+            if b.draws.iter().any(|d| d.read == Some(FrameRead::Previous)) {
+                let mut c = self.read_previous;
+                self.blit_window(&mut c, ww, wh, (wx, wy, ww, wh), false, false);
+                self.read_previous = c;
+                self.previous_kept = c.is_some();
+            }
         }
         self.evict();
         self.models.evict();
@@ -565,6 +663,54 @@ impl Renderer {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
             glBlitFramebuffer(wx, wy, wx + ww, wy + wh, 0, 0, cw, ch, GL_COLOR_BUFFER_BIT, GL_NEAREST as u32);
+            self.keep_depth(true, more);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(wx, wy, ww, wh);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(wx, wy, ww, wh);
+        }
+        self.frame_copies += 1;
+    }
+
+    /// The window (`x, y, w, h`) copied into `slot`'s texture at `cw` x
+    /// `ch` (made or remade at that size first; RGB), bilinear or nearest;
+    /// the depth loaded in the scene after, and stored if `more` copies
+    /// follow. GL left as in [`Renderer::copy_frame`].
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn blit_window(
+        &mut self,
+        slot: &mut Option<(u32, u32, i32, i32)>,
+        cw: i32,
+        ch: i32,
+        window: (i32, i32, i32, i32),
+        linear: bool,
+        more: bool,
+    ) {
+        let (wx, wy, ww, wh) = window;
+        // SAFETY: as in `draw`.
+        unsafe {
+            if slot.is_none_or(|c| (c.2, c.3) != (cw, ch)) {
+                let (mut tex, mut fbo) = (0, 0);
+                match *slot {
+                    Some((t, f, _, _)) => (tex, fbo) = (t, f),
+                    None => {
+                        glGenTextures(1, &mut tex);
+                        glGenFramebuffers(1, &mut fbo);
+                    }
+                }
+                glBindTexture(GL_TEXTURE_2D, tex);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB as i32, cw, ch, 0, GL_RGB, GL_UNSIGNED_BYTE, std::ptr::null());
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                *slot = Some((tex, fbo, cw, ch));
+            }
+            let Some((_, fbo, _, _)) = *slot else { return };
+            glDisable(GL_SCISSOR_TEST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+            let filter = if linear { GL_LINEAR } else { GL_NEAREST };
+            glBlitFramebuffer(wx, wy, wx + ww, wy + wh, 0, 0, cw, ch, GL_COLOR_BUFFER_BIT, filter as u32);
             self.keep_depth(true, more);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(wx, wy, ww, wh);
@@ -634,7 +780,14 @@ impl Renderer {
                 match s.tex {
                     Some(t) => {
                         glEnable(GL_TEXTURE_2D);
-                        if t.key == FRAME_COPY {
+                        if t.key == FRAME_READ {
+                            glBindTexture(GL_TEXTURE_2D, self.read_tex);
+                            let f = if t.linear { GL_LINEAR } else { GL_NEAREST };
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                        } else if t.key == FRAME_COPY {
                             if let Some((tex, ..)) = self.frame_copy {
                                 glBindTexture(GL_TEXTURE_2D, tex);
                                 let f = if t.linear { GL_LINEAR } else { GL_NEAREST };
