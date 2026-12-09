@@ -338,3 +338,9 @@ cloned beside the repo (gitignored).
   left L2, top right R2, bottom left L3, bottom right R3, split at the
   panel's centre (area (0, 108)-(1919, 889), centre (959, 498)); each
   finger presses its quarter's. Changes print `vita-step: back touch:`.
+- Sticks (2026-12-09): sceCtrl starts in digital mode, which reads both
+  sticks as centred; `present::poll` sets `SCE_CTRL_MODE_ANALOG_WIDE`
+  once. Before, neither stick reached the game (the tutorial's camera
+  zoom, the right stick's up/down, could not be done). The TTY prints
+  `vita-step: sticks:` when a stick leaves the middle or turns an
+  eighth. `playtown` flag file: Mac Anu under the player's control.

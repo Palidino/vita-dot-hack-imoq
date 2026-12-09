@@ -66,6 +66,11 @@ const OPENING: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/opening" }
 /// Before [`OPENING`].
 const TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/town" } else { "/tmp/dothack-town" };
 
+/// When this file is there, the game starts in Mac Anu as with [`TOWN`]
+/// but under the player's control (no walk): for trying the controls
+/// without playing up to there. After [`TOWN`].
+const PLAY_TOWN: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/playtown" } else { "/tmp/dothack-playtown" };
+
 /// When this file is there, the game starts in story area 14's field
 /// (`Session::new_game_in_field`) with Kite walking as in [`TOWN`]: the
 /// field's depth shades (a blur of the far picture) draw every frame.
@@ -694,7 +699,7 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     piney_data::archive::NOTE_INFLATED.store(true, std::sync::atomic::Ordering::Relaxed);
     let session = if Path::new(FIELD).exists() {
         Session::new_game_in_field(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)), 14)?
-    } else if Path::new(TOWN).exists() {
+    } else if Path::new(TOWN).exists() || Path::new(PLAY_TOWN).exists() {
         Session::new_game_in_town(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?
     } else if Path::new(OPENING).exists() {
         Session::new_game_opening(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?

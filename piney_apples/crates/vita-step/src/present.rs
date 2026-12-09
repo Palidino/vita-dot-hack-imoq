@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn sceDisplayWaitVblankStart() -> i32;
     fn eglSwapInterval(display: *mut core::ffi::c_void, interval: i32) -> u32;
     fn sceCtrlPeekBufferPositive(port: i32, pad: *mut u8, count: i32) -> i32;
+    fn sceCtrlSetSamplingMode(mode: i32) -> i32;
     fn sceTouchSetSamplingState(port: u32, state: u32) -> i32;
     fn sceTouchGetPanelInfo(port: u32, info: *mut TouchPanelInfo) -> i32;
     fn sceTouchPeek(port: u32, data: *mut TouchData, count: u32) -> i32;
@@ -237,7 +238,31 @@ fn back_touch() -> u32 {
     buttons
 }
 
+/// `SCE_CTRL_MODE_ANALOG_WIDE`: the sticks read at all (the default mode is
+/// digital: both centred), over their whole range.
+const SCE_CTRL_MODE_ANALOG_WIDE: i32 = 2;
+
+/// The sticks' positions on the TTY when one leaves or comes back to the
+/// middle, or turns to another eighth: to check them by hand.
+fn sticks_changed(lx: u8, ly: u8, rx: u8, ry: u8) {
+    let zone = |x: u8, y: u8| {
+        let (dx, dy) = (i32::from(x) - 128, i32::from(y) - 128);
+        if dx * dx + dy * dy < 48 * 48 { 8 } else { (((dy as f32).atan2(dx as f32) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as u32 }
+    };
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(8 << 4 | 8);
+    let now = zone(lx, ly) << 4 | zone(rx, ry);
+    if LAST.swap(now, std::sync::atomic::Ordering::Relaxed) != now {
+        println!("vita-step: sticks: left ({lx}, {ly}) right ({rx}, {ry})");
+    }
+}
+
 pub fn poll() -> piney_input::Raw {
+    static ANALOG: std::sync::Once = std::sync::Once::new();
+    // SAFETY: a plain sceCtrl call.
+    ANALOG.call_once(|| unsafe {
+        let r = sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
+        println!("vita-step: pad sampling analog (wide): {r}");
+    });
     let mut raw = [0u8; 64];
     raw[12] = 128;
     raw[13] = 128;
@@ -285,6 +310,7 @@ pub fn poll() -> piney_input::Raw {
         buttons |= 0x0080;
     }
     buttons |= back_touch();
+    sticks_changed(raw[12], raw[13], raw[14], raw[15]);
     piney_input::Raw {
         buttons: piney_input::Buttons(buttons),
         analog: true,

@@ -71,6 +71,7 @@ ones not in use somewhere else (`ux0:data/dothack/flags/`).
 | `narrow` | The World in 4:3 instead of widescreen |
 | `opening` | Boot straight into the Mac Anu opening cutscene |
 | `town` | Boot into Mac Anu with Kite running forward (a repeatable walk for timing) |
+| `playtown` | Boot into Mac Anu under your own control (for trying the controls); after `town` |
 | `field` | Boot into story area 14's field with Kite running forward (the field's distance blur draws every frame); before `town` |
 | `shot` | Write the screen as raw 960 x 544 RGBA to `ux0:data/dothack/shot-000300.rgba` and `-000600.rgba` (`screen capture` sees nothing once vitaGL draws); `ffmpeg -f rawvideo -pix_fmt rgba -s 960x544 -i shot-000300.rgba shot.png` |
 | `noreads` | Primitives that read back the screen (blurs, the menu's noise) not drawn, for timing them |
