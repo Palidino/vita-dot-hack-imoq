@@ -138,9 +138,8 @@ cloned beside the repo (gitignored).
     (16 slots) and per-frame lines for slow steps, GL, reads and preloads.
     Per-mesh scopes cost ~3 ms a frame on the Vita: keep them out of the
     batch's model loop.
-  - Bench digests now: batch `8f770effa6cc9be7`; portable verts
-    `4f35885ccb2d11be` draws `5d4108eb7aaa8487` meshes `596dc5a1c4d8c200`
-    buffers `1b59982223115b75`. GPU check: 0 pixels off.
+  - Bench digests then (superseded, see Fields below): batch
+    `8f770effa6cc9be7`; draws `5d4108eb7aaa8487`. GPU check: 0 pixels off.
 - Widescreen (2026-12-08): in The World (`Session::in_area`) vita-step
   draws over the whole 960 x 544 (`present::wide_view`); the game still
   runs 4:3 and sends geometry past the frame's sides (`examples/
@@ -281,6 +280,32 @@ cloned beside the repo (gitignored).
   (`Session::new_game_in_field`); the depth shades cost ~0.9 ms GL there.
   Town walk unchanged (26.6 / 29.5 / 30.0). Not exact: REGION_REPEAT
   regions (the ending's `Sampling::shade` blocks).
-- The fields are slow on the Vita: field 14 runs 9 fps, step 22 / batch
-  61 / gl 18 ms, with or without the blur (the town's batch is 6 ms).
-  Next: find what in a field's batch stays on the CPU.
+- Fields (2026-12-08): field 14 went 9 -> 30 fps on the Vita (29.9 /
+  29.7 after loading; step 19.0, batch 6.4, gl 6.6 ms). What it took:
+  - The field's ground pieces, tiles and covers carry the EE's vertex z
+    and colour edits (`VertexEdits`, made once when the area loads), which
+    kept them on the CPU path (~7,300 triangles a frame). Rigid and bone
+    mmats with z / colour edits now go to the GPU: the edits are put into
+    the vertex buffer (`MeshDraw::vertices`) under a key with a hash of
+    the mmat's edits (`edits_key`, kept by the edits' address). Batch 61
+    -> 8.8 ms, gl 18 -> 6.4. Where the GPU picture differs from the CPU
+    path: holes at the screen's edge the CPU path left (it drops
+    triangles past the GS space; the GPU clips) and aliasing on far
+    ground.
+  - `FieldArea::draw` tested each cover against the window's 144 chips by
+    a linear search (up to 1,600 covers): a grid now. Step 21.5 -> 19.
+  - The batch hashed with SipHash (`hash_of`, the asset maps keyed by file
+    names): foldhash now (already in the tree). Field batch 8.8 -> 6.4;
+    town batch 6.9 -> 5.5 (town walk 27.1 / 29.5 / 30.0).
+  - Tools: `field_probe WHY=N` lists frame N's models with their edits,
+    morphs and nodes; `step_profile` takes `FIELD=N` and `gpubatch` (the
+    Vita's batch). macOS `sample PID 15` profiles a running probe.
+  - Bench digests (Mac `GPU=1 examples/bench`, 150 frames): batch
+    `e39b86e2df152af0`; portable verts `4f35885ccb2d11be` draws
+    `dc7e7a47a638b528` meshes `ec9c11a81bf2fef8` buffers
+    `1b59982223115b75` (verts, meshes and buffers as before the hasher;
+    the draws print texture keys).
+  - Left in the field's step (19 ms, the town's 11-14): exact EE math in
+    the ambient particles, position wraps (`w2p` / `p2w`), camera angles
+    and poses, spread thin. A field frame is ~32 ms of work, so a busier
+    field may drop frames.

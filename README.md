@@ -24,7 +24,7 @@ Early and in progress. Working on a real console:
 
 Not done yet:
 
-- The fields run at about 9 fps on the Vita (the town holds 30)
+- The fields hold 30 fps with little to spare; busier ones may not
 - Saving and loading has not been tested on the Vita
 - Much of the game past the first town has not been played on the Vita
 

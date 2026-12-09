@@ -34,9 +34,9 @@
 //! `waterUVModifi2` does on the EE (which the step leaves out when
 //! `FRAME_TEXTURES_DRAWN` is off).
 
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::Hash;
 use std::rc::Rc;
 
 use glam::Mat4;
@@ -236,8 +236,10 @@ pub struct GlDraw {
 /// shader's work: `piney_gs::convert::mmat` then the batch's own clip-space
 /// and colour steps), from a vertex buffer made once ([`MeshDraw::vertices`])
 /// and kept under [`MeshDraw::key`]; only these per-draw values change.
-/// Rigid and bone mmats only, with no morph or EE vertex edits; the rest
-/// go through the CPU as before. The GPU clips its triangles where the CPU
+/// Rigid, bone, skin and morph mmats; rigid and bone ones with the EE's
+/// vertex z and colour edits too (the fields' lit ground and tiles), made
+/// into the buffer ([`MeshDraw::vertices`]) under a key of their own. The
+/// rest go through the CPU as before. The GPU clips its triangles where the CPU
 /// path drops one with a vertex outside the GS space or behind the camera.
 pub struct MeshDraw {
     /// The vertex buffer's key: the file's load, model, mmat (a morphing
@@ -287,6 +289,35 @@ pub struct MeshDraw {
     pub fog_colour: [f32; 4],
     /// Textured from the frame copy ([`FRAME_COPY`]) at the screen points.
     pub frame_uv: Option<FrameUv>,
+    /// The EE's z and colour edits, put into the vertex buffer (its key
+    /// covers this mmat's).
+    edits: Option<std::sync::Arc<piney_draw::VertexEdits>>,
+}
+
+/// A hash of mmat `index`'s z and colour edits in `e`, None when it has
+/// none. Kept by the edits' address (the fields make theirs once, when
+/// the area loads) with the edits held, so an address is not reused while
+/// it is kept.
+fn edits_key(e: &std::sync::Arc<piney_draw::VertexEdits>, index: u32) -> Option<u64> {
+    type Kept = HashMap<(usize, u32), (std::sync::Arc<piney_draw::VertexEdits>, Option<u64>)>;
+    thread_local! {
+        static KEPT: std::cell::RefCell<Kept> = std::cell::RefCell::new(HashMap::default());
+    }
+    KEPT.with(|k| {
+        let mut k = k.borrow_mut();
+        let at = (std::sync::Arc::as_ptr(e) as usize, index);
+        if let Some((_, h)) = k.get(&at) {
+            return *h;
+        }
+        if k.len() >= 4096 {
+            k.clear();
+        }
+        let z: Vec<_> = e.z.iter().filter(|x| x.0 == index).collect();
+        let rgb: Vec<_> = e.rgb.iter().filter(|x| x.0 == index).collect();
+        let h = (!z.is_empty() || !rgb.is_empty()).then(|| hash_of(&(2u8, z, rgb)));
+        k.insert(at, (e.clone(), h));
+        h
+    })
 }
 
 /// A model's fog as [`MeshDraw::fog`] and [`MeshDraw::fog_colour`] give it:
@@ -481,9 +512,30 @@ impl MeshDraw {
         let Some(mm) = self.model.mmats.get(self.mmat) else { return (Vec::new(), Vec::new()) };
         let body = self.model.body_scale();
         let bone = mm.kind == Kind::Bone;
+        // What the EE wrote into the stored vertices, as the CPU path puts
+        // it in before `convert::mmat`.
+        let mut zs: Vec<Option<i16>> = Vec::new();
+        let mut colours = std::borrow::Cow::Borrowed(&mm.colours);
+        if let Some(e) = &self.edits {
+            let at = self.mmat as u32;
+            for &(_, v, z) in e.z.iter().filter(|x| x.0 == at) {
+                if (v as usize) < mm.positions.len() {
+                    zs.resize(mm.positions.len(), None);
+                    zs[v as usize] = Some(z);
+                }
+            }
+            for &(_, v, rgb) in e.rgb.iter().filter(|x| x.0 == at) {
+                if let Some(c) = colours.to_mut().get_mut(v as usize) {
+                    c[..3].copy_from_slice(&rgb);
+                }
+            }
+        }
         let verts = (0..mm.positions.len())
             .map(|i| {
-                let p = mm.positions[i];
+                let mut p = mm.positions[i];
+                if let Some(Some(z)) = zs.get(i) {
+                    p[2] = *z;
+                }
                 let pos = if bone { Model::body_position_at(body, p) } else { self.model.position(p) };
                 let normal = mm.normals.get(i).map_or(glam::Vec3::ZERO, |&n| model::normal(n));
                 let uv = mm.uvs.get(i).map_or([0.0, 0.0], |&st| if bone { model::body_uv(st) } else { model::uv(st) });
@@ -491,7 +543,7 @@ impl MeshDraw {
                     pos: pos.to_array(),
                     normal: normal.to_array(),
                     uv,
-                    colour: mm.colours.get(i).copied().unwrap_or([128; 4]),
+                    colour: colours.get(i).copied().unwrap_or([128; 4]),
                 }
             })
             .collect::<Vec<_>>();
@@ -714,6 +766,7 @@ pub fn file_meshes(assets: &mut Assets, stem: &str) -> Vec<MeshDraw> {
                 fog: [0.0, 255.0, 255.0, 255.0],
                 fog_colour: [0.0; 4],
                 frame_uv: None,
+                edits: None,
             });
         }
     }
@@ -747,9 +800,8 @@ pub fn file_textures(assets: &mut Assets, stem: &str) -> Vec<(u64, bool, TexSour
 }
 
 fn hash_of(value: &impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    value.hash(&mut h);
-    h.finish()
+    use std::hash::BuildHasher;
+    foldhash::quality::FixedState::with_seed(0x5ee_d0f_ba7c4).hash_one(value)
 }
 
 /// The GS's blend as GL's; a combination GL cannot express falls back to
@@ -1123,6 +1175,9 @@ impl<'a> Builder<'a> {
             }
         };
         let mut first_sampled = true;
+        // Z and colour edits only (no texture coordinates or texture):
+        // rigid and bone mmats take them into their buffers.
+        let gpu_edits = m.edits.as_ref().is_some_and(|e| e.st.is_empty() && e.tex.is_none());
         let to_screen = Mat4::from_cols_array_2d(&m.to_screen);
         let nodes: Vec<Mat4> = m.nodes.iter().map(Mat4::from_cols_array_2d).collect();
         // The texture coordinates the EE wrote over the model's.
@@ -1193,12 +1248,13 @@ impl<'a> Builder<'a> {
             if self.gpu_models
                 && GPU_KINDS.load(Ordering::Relaxed) & kind_bit != 0
                 && morph.is_none_or(|m| m.is_some())
-                && (m.edits.is_none() || sampled.is_some())
+                && (m.edits.is_none() || sampled.is_some() || gpu_edits && morph.is_none())
                 && !mm.triangles.is_empty()
                 && match mm.kind {
                     piney_data::model::Kind::Rigid | piney_data::model::Kind::Bone => {
                         mm.positions.len() <= usize::from(u16::MAX)
                     }
+                    piney_data::model::Kind::Skin if gpu_edits && sampled.is_none() => false,
                     // Two entries a vertex at most, every slot one of the
                     // shader's.
                     piney_data::model::Kind::Skin => {
@@ -1255,8 +1311,14 @@ impl<'a> Builder<'a> {
                 // target's differences under the target's id.
                 let morphed = !morph_objects.is_empty();
                 let morph_keys = morph_objects.iter().map(|&t| hash_of(&(file.id, m.model, md.index, vec![t]))).collect();
+                let edited = match &m.edits {
+                    Some(e) if gpu_edits && sampled.is_none() => edits_key(e, md.index).map(|h| (e.clone(), h)),
+                    _ => None,
+                };
+                let base = hash_of(&(file.id, m.model, md.index, if morphed { vec![MORPH_BASE] } else { Vec::new() }));
                 self.batch.meshes.push(MeshDraw {
-                    key: hash_of(&(file.id, m.model, md.index, if morphed { vec![MORPH_BASE] } else { Vec::new() })),
+                    key: edited.as_ref().map_or(base, |(_, h)| hash_of(&(base, *h))),
+                    edits: edited.map(|(e, _)| e),
                     morph_keys,
                     morph_targets: ts.iter().map(|t| t.1.clone()).collect(),
                     morph_lanes,
@@ -1443,8 +1505,8 @@ pub fn batch_with<'a>(frame: &'a Frame, assets: &mut Assets, gpu_models: bool) -
             convert_time: std::time::Duration::ZERO,
             to_gl_time: std::time::Duration::ZERO,
         },
-        seen: HashMap::new(),
-        upload_keys: HashMap::new(),
+        seen: HashMap::default(),
+        upload_keys: HashMap::default(),
         reading: None,
         new_run: false,
         copy_next: false,

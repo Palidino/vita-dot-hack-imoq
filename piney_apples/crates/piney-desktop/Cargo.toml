@@ -14,6 +14,10 @@ piney-input.workspace = true
 # The GPU renderer's model geometry (`convert::mmat`), without wgpu.
 piney-gs = { path = "../piney-gs", default-features = false }
 glam.workspace = true
+# Fast hashing for the batch's per-mesh keys and the asset maps (SipHash
+# was a third of the Vita's batch in a field). Already in the tree through
+# hashbrown.
+foldhash = "0.2"
 
 [features]
 # Records ccAnm calls for tools/test_desktop_rs.py (see anm::trace).

@@ -115,6 +115,29 @@ fn main() {
         step_t += t0.elapsed();
         let _ = session.take_events();
         assets.set_overlay(session.archive());
+        // WHY=N: on frame N, each model with its mmats, morph
+        // targets and EE edits (what keeps a model off the GPU path).
+        if std::env::var("WHY").ok().and_then(|c| c.parse::<u32>().ok()).is_some_and(|w| n == w || n == w + 1) {
+            for c in &frame.cmds {
+                if let piney_draw::Cmd::Model(m) = c {
+                    let edits = m.edits.as_ref().map(|e| {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (&e.z, &e.rgb).hash(&mut h);
+                        (e.z.len(), e.rgb.len(), e.st.len(), e.tex.is_some(), h.finish() & 0xffff)
+                    });
+                    println!(
+                        "WHY{n} {} {} morph {} edits {:?} nodes {} mmats {}",
+                        m.file,
+                        m.model,
+                        m.morph.len(),
+                        edits,
+                        m.nodes.len(),
+                        m.mmats.len()
+                    );
+                }
+            }
+        }
         // CHECK=N: vita-step's on-console shader check on frame N.
         if std::env::var("CHECK").ok().and_then(|c| c.parse::<u32>().ok()) == Some(n) {
             gl.models_ready();

@@ -83,10 +83,10 @@ The examples in `crates/vita-step/examples/` run the same code on a PC:
 
 | Example | What it checks |
 | --- | --- |
-| `step_profile` | The town walk's game state, to compare across changes |
+| `step_profile` | The town walk's game state, to compare across changes; `FIELD=N` in a field, `batch gpubatch` to time the Vita's batch too. Run it long and profile it with macOS `sample PID 15` |
 | `batch_probe` | A digest of the batched frames |
 | `bench` | The host side of the console's `bench` run, with the same digests |
-| `field_probe` | `gl_draw` beside the wgpu renderer in the town (OSMesa); `FIELD=N` in story area N's field, `OPENING=1` in the opening cutscene |
+| `field_probe` | `gl_draw` beside the wgpu renderer in the town (OSMesa); `FIELD=N` in story area N's field, `OPENING=1` in the opening cutscene; `WHY=N` lists frame N's models and what they carry (edits, morphs) |
 | `read_probe` | Primitives that read back the screen (the menu's noise, the fields' depth shades) against the CPU GS (OSMesa) |
 | `effects_probe` | Which screen-reading effects, shadows and fog a scene uses (`town`, `opening`, `title`, `field:N`) |
 | `gl_probe` | `gl_draw` against the CPU GS (OSMesa, `--features osmesa`) |

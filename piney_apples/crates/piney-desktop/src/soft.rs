@@ -109,8 +109,8 @@ pub struct Assets {
     /// Files looked up before the archive's: a stream's own, while it
     /// plays (`piney_gs::Assets::set_overlay`).
     overlay: Option<std::sync::Arc<Archive>>,
-    files: HashMap<String, Option<Rc<FileData>>>,
-    images: HashMap<(String, u32, u32), Option<Rc<Image>>>,
+    files: foldhash::HashMap<String, Option<Rc<FileData>>>,
+    images: foldhash::HashMap<(String, u32, u32), Option<Rc<Image>>>,
     /// Time spent reading what was not kept (files inflated and parsed,
     /// textures decoded), since the caller last took it ([`Assets::take_load_time`]).
     load_time: std::time::Duration,
@@ -121,12 +121,12 @@ pub struct Assets {
     /// Each decoded texture's smallest texel alpha, and each model mmat's
     /// smallest vertex alpha (by file load, model, mmat): what can be said
     /// of a fragment's alpha before drawing it.
-    mmat_alpha_floor: HashMap<(u64, u32, u32), u8>,
+    mmat_alpha_floor: foldhash::HashMap<(u64, u32, u32), u8>,
 }
 
 impl Assets {
     pub fn new(archive: std::sync::Arc<Archive>) -> Self {
-        Assets { archive, overlay: None, files: HashMap::new(), images: HashMap::new(), load_time: Default::default(), read: Vec::new(), trims: 0, mmat_alpha_floor: HashMap::new() }
+        Assets { archive, overlay: None, files: Default::default(), images: Default::default(), load_time: Default::default(), read: Vec::new(), trims: 0, mmat_alpha_floor: Default::default() }
     }
 
     /// The archive looked in first (a stream's), or none. A change forgets

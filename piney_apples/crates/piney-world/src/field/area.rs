@@ -792,10 +792,19 @@ impl FieldArea {
                 model_fogged(layers, FLOOR_LAYER, to_screen, &dr, Some(&self.tile_edits[i]), f);
             }
         }
+        // The window's chips as a grid: a cover's test, once a cover a frame
+        // (a search of the window's 144 for each of up to 1,600 covers was
+        // most of the field's step on the Vita).
+        let mut in_window = [[false; field::CHIPS]; field::CHIPS];
+        for &(x, y) in &window {
+            if let Some(c) = in_window.get_mut(x as usize).and_then(|r| r.get_mut(y as usize)) {
+                *c = true;
+            }
+        }
         for (i, c) in self.scene.covers.iter().enumerate() {
             let Some(model) = self.cover_models[i] else { continue };
             let chip = &self.field.covers[i];
-            if !window.contains(&(chip.x, chip.y)) {
+            if !in_window.get(chip.x as usize).and_then(|r| r.get(chip.y as usize)).copied().unwrap_or(false) {
                 continue;
             }
             let (pos, d) = Self::nearest(c.pos, player);

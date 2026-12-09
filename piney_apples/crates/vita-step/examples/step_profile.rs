@@ -2,8 +2,11 @@
 //! to Mac Anu, Kite walking forward through the town, nothing drawn. Prints
 //! the step's ms a frame every 300 frames.
 //!
-//! With `batch` after FRAMES each frame is also batched
+//! With `batch` after FRAMES each frame is also batched (`gpubatch` too:
+//! as the Vita batches, models left to the GPU)
 //! (`piney_desktop::soft::batch`) and that time printed beside the step's.
+//!
+//! `FIELD=N` starts in story area N's field instead of the town.
 //!
 //! With `opening` the story's event task runs too: the opening cutscene
 //! (`Session::new_game_opening`), no pad.
@@ -28,6 +31,8 @@ fn main() {
     let batch = rest.iter().any(|a| a == "batch");
     let opening = rest.iter().any(|a| a == "opening");
     let turn = rest.iter().any(|a| a == "turn");
+    // `gpubatch`: the batch as the Vita makes it (models for the GPU).
+    let gpu_batch = rest.iter().any(|a| a == "gpubatch");
     if rest.iter().any(|a| a == "skip") {
         use std::sync::atomic::Ordering::Relaxed;
         piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
@@ -56,7 +61,13 @@ fn main() {
     // a short stretch).
     let laps: u32 = std::env::var("LAPS").ok().and_then(|l| l.parse().ok()).unwrap_or(1);
     for _ in 0..laps {
-    let mut session = start(disc.clone(), archive.clone(), None).unwrap_or_else(|e| panic!("in town: {e}"));
+    // FIELD=N: story area N's field instead of the town.
+    let field: Option<i32> = std::env::var("FIELD").ok().map(|n| n.parse().expect("FIELD=N"));
+    let mut session = match field {
+        Some(n) => Session::new_game_in_field(disc.clone(), archive.clone(), None, n),
+        None => start(disc.clone(), archive.clone(), None),
+    }
+    .unwrap_or_else(|e| panic!("start: {e}"));
     let mut pad = Pad::default();
     let (mut t, mut bt, mut tris) = (Duration::ZERO, Duration::ZERO, 0usize);
     for n in 1..=frames {
@@ -72,7 +83,7 @@ fn main() {
         if batch {
             assets.set_overlay(session.archive());
             let t1 = Instant::now();
-            let b = piney_desktop::soft::batch::batch(&frame, &mut assets);
+            let b = piney_desktop::soft::batch::batch_with(&frame, &mut assets, gpu_batch);
             bt += t1.elapsed();
             tris += b.verts.len() / 3;
         }
