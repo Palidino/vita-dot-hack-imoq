@@ -21,11 +21,11 @@ Early and in progress. Working on a real console:
   characters' shadows and the effects that read back the screen (the
   fields' distance blur, the menu's screen noise)
 - Music, sound effects and voices
+- Saving and loading
 
 Not done yet:
 
 - The fields hold 30 fps with little to spare; busier ones may not
-- Saving and loading has not been tested on the Vita
 - Much of the game past the first town has not been played on the Vita
 
 ## What you need

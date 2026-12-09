@@ -173,8 +173,8 @@ cloned beside the repo (gitignored).
    model vertex work (skin, light, project) to the GPU - static vertex
    buffers per mmat and a vitaGL vertex shader - instead of convert::mmat
    on the CPU. Step (52-68 ms): profile on the console (libperf, needs its
-   kernel plugin in the tai config: ask first). The save card stays empty
-   so far: every test replays New Game.
+   kernel plugin in the tai config: ask first). Saving works on the console
+   (`ux0:data/dothack/card/`, 2026-12-09).
 2. Movies: done (60 fps, streamed). Left: BGM streams (`bgm_stream`)
    read whole.
 3. Sound (piney-audio's mixer rendered headless into sceAudio), then the
