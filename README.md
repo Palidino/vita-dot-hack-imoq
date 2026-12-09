@@ -74,8 +74,14 @@ Saves go in `ux0:data/dothack/card/`.
 
 The game's own controls on the Vita's matching buttons: the face buttons,
 the D-pad, both sticks, Start and Select, with L and R as the PS2's L1 and
-R1. L2, R2, L3 and R3 have no button yet. Hold **L + R + Select + Start**
-to quit.
+R1. The rear touch pad stands in for the rest, split into four quarters:
+
+| Rear touch pad | Left half | Right half |
+| --- | --- | --- |
+| Top half | L2 | R2 |
+| Bottom half | L3 | R3 |
+
+Hold **L + R + Select + Start** to quit.
 
 To play The World in 4:3 instead of widescreen, create an empty file named
 `ux0:data/dothack/narrow`.

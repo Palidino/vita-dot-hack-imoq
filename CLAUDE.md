@@ -333,3 +333,8 @@ cloned beside the repo (gitignored).
     + gl ~7 on the other: ~14 ms of headroom on each side. Town walk
     27.3 / 29.4 / 30.2 (was 27.1 / 29.5 / 30.0): its first stretch is
     GPU-bound (missed blanks with the CPU idle). Opening 60.3 fps.
+- Back touch (2026-12-09): the PS2 buttons the Vita lacks come from the
+  back panel's quarters (`present::back_touch`, merged in `poll`): top
+  left L2, top right R2, bottom left L3, bottom right R3, split at the
+  panel's centre (area (0, 108)-(1919, 889), centre (959, 498)); each
+  finger presses its quarter's. Changes print `vita-step: back touch:`.

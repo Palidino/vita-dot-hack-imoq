@@ -14,6 +14,9 @@ unsafe extern "C" {
     fn sceDisplayWaitVblankStart() -> i32;
     fn eglSwapInterval(display: *mut core::ffi::c_void, interval: i32) -> u32;
     fn sceCtrlPeekBufferPositive(port: i32, pad: *mut u8, count: i32) -> i32;
+    fn sceTouchSetSamplingState(port: u32, state: u32) -> i32;
+    fn sceTouchGetPanelInfo(port: u32, info: *mut TouchPanelInfo) -> i32;
+    fn sceTouchPeek(port: u32, data: *mut TouchData, count: u32) -> i32;
     fn sceKernelExitProcess(code: i32) -> !;
     fn scePowerSetArmClockFrequency(mhz: i32) -> i32;
     fn scePowerSetBusClockFrequency(mhz: i32) -> i32;
@@ -143,6 +146,97 @@ pub fn splash() {
 
 /// Vita `SceCtrlData` buttons, then the sticks. The game's button bits are
 /// the PS2 layout, so each Vita bit is mapped across.
+/// `SceTouchPanelInfo`: the panel's active area, in its own units.
+#[repr(C)]
+struct TouchPanelInfo {
+    min_x: i16,
+    min_y: i16,
+    max_x: i16,
+    max_y: i16,
+    _disp: [i16; 4],
+    _force: [u8; 2],
+    _reserved: [u8; 30],
+}
+
+/// `SceTouchReport`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TouchReport {
+    _id: u8,
+    _force: u8,
+    x: i16,
+    y: i16,
+    _reserved: [u8; 8],
+    _info: u16,
+}
+
+/// `SceTouchData`.
+#[repr(C)]
+struct TouchData {
+    _time: u64,
+    _status: u32,
+    count: u32,
+    report: [TouchReport; 8],
+}
+
+const SCE_TOUCH_PORT_BACK: u32 = 1;
+
+/// The back panel's centre, once its sampling has started.
+static BACK_CENTRE: std::sync::OnceLock<(i16, i16)> = std::sync::OnceLock::new();
+
+/// The PS2 buttons the Vita lacks, from the back panel's quarters (as
+/// seen from the front, which is how the panel reports): top left L2, top
+/// right R2, bottom left L3, bottom right R3. Each finger presses its
+/// quarter's button.
+fn back_touch() -> u32 {
+    let &(cx, cy) = BACK_CENTRE.get_or_init(|| {
+        let mut info = TouchPanelInfo { min_x: 0, min_y: 0, max_x: 0, max_y: 0, _disp: [0; 4], _force: [0; 2], _reserved: [0; 30] };
+        // SAFETY: plain sceTouch calls; `info` is written by the call.
+        let ok = unsafe {
+            sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, 1);
+            sceTouchGetPanelInfo(SCE_TOUCH_PORT_BACK, &mut info)
+        };
+        let centre = if ok >= 0 && info.max_x > info.min_x && info.max_y > info.min_y {
+            ((info.min_x + info.max_x) / 2, (info.min_y + info.max_y) / 2)
+        } else {
+            // The back panel's usual active area: 0-1919 x 108-889.
+            (960, 498)
+        };
+        println!(
+            "vita-step: back touch: area ({}, {})-({}, {}), centre {centre:?}",
+            info.min_x, info.min_y, info.max_x, info.max_y
+        );
+        centre
+    });
+    let mut data = TouchData {
+        _time: 0,
+        _status: 0,
+        count: 0,
+        report: [TouchReport { _id: 0, _force: 0, x: 0, y: 0, _reserved: [0; 8], _info: 0 }; 8],
+    };
+    // SAFETY: `data` is written by the call.
+    if unsafe { sceTouchPeek(SCE_TOUCH_PORT_BACK, &mut data, 1) } < 1 {
+        return 0;
+    }
+    let mut buttons = 0;
+    for r in &data.report[..(data.count as usize).min(8)] {
+        buttons |= match (r.y < cy, r.x < cx) {
+            (true, true) => piney_input::Buttons::L2.0,
+            (true, false) => piney_input::Buttons::R2.0,
+            (false, true) => piney_input::Buttons::L3.0,
+            (false, false) => piney_input::Buttons::R3.0,
+        };
+    }
+    // Each change on the TTY, to check the quarters by hand.
+    static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if HELD.swap(buttons, std::sync::atomic::Ordering::Relaxed) != buttons {
+        let names = [(piney_input::Buttons::L2.0, "L2"), (piney_input::Buttons::R2.0, "R2"), (piney_input::Buttons::L3.0, "L3"), (piney_input::Buttons::R3.0, "R3")];
+        let held: Vec<&str> = names.iter().filter(|(b, _)| buttons & b != 0).map(|(_, n)| *n).collect();
+        println!("vita-step: back touch: {}", if held.is_empty() { "none".to_string() } else { held.join(" ") });
+    }
+    buttons
+}
+
 pub fn poll() -> piney_input::Raw {
     let mut raw = [0u8; 64];
     raw[12] = 128;
@@ -190,6 +284,7 @@ pub fn poll() -> piney_input::Raw {
     if vita & 0x8000 != 0 {
         buttons |= 0x0080;
     }
+    buttons |= back_touch();
     piney_input::Raw {
         buttons: piney_input::Buttons(buttons),
         analog: true,
