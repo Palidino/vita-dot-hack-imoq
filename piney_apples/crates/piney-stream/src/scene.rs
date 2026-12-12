@@ -880,6 +880,29 @@ impl Scene {
         mul_matrix(&parent, &n.local)
     }
 
+    /// [`Scene::world`], each node's worked out once into `memo` (one slot
+    /// a node, None until then): a frame's draw asks for a clump's nodes
+    /// once a model, and each world for its whole parent chain. The same
+    /// products, so the same bits.
+    pub fn world_memo(&self, i: usize, memo: &mut [Option<M4>]) -> M4 {
+        if let Some(m) = memo[i] {
+            return m;
+        }
+        let m = match self.placed.get(&i) {
+            Some(m) => *m,
+            None => {
+                let n = &self.nodes[i];
+                let parent = match n.parent {
+                    Some(p) if p != i => self.world_memo(p, memo),
+                    _ => UNIT,
+                };
+                mul_matrix(&parent, &n.local)
+            }
+        };
+        memo[i] = Some(m);
+        m
+    }
+
     /// Effect node `k`'s world matrix (`DrawNoAnm`'s `lwMatrix`): its
     /// parent's times its own.
     pub fn eff_world(&self, k: usize) -> M4 {

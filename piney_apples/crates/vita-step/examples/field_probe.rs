@@ -13,7 +13,8 @@
 //! `SPARSE=1` draws only the frames written (and the one before each);
 //! `STORY=N` starts at story event N (`Session::at_story_event`); `QUICK=1`
 //! writes only `NNNNNN_gpu.png`; `STREAMS=1` starts at event 4's streams
-//! (`Session::event_4_streams`).
+//! (`Session::event_4_streams`). `NOSPLIT=1` draws without
+//! `soft::batch::Split`.
 //!
 //! LIBRARY_PATH=/opt/homebrew/lib PINEY_HOME=DIR cargo run -p vita-step \
 //!     --features osmesa --example field_probe --release -- DISC.iso OUT_DIR [FRAMES] [EVERY] [WALK]
@@ -73,6 +74,11 @@ fn main() {
     let every: u32 = args.next().map_or(100, |n| n.parse().expect(usage));
     let walk: u32 = args.next().map_or(200, |n| n.parse().expect(usage));
     std::fs::create_dir_all(&out).expect("output directory");
+    // NOSPLIT=1: model draws whose alpha test can fail drawn whole, as
+    // before `soft::batch::Split`.
+    if std::env::var_os("NOSPLIT").is_some() {
+        piney_desktop::soft::batch::OPAQUE_SPLIT.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     piney_build::image_data(&disc).unwrap_or_else(|e| panic!("port data: {e}"));
 
     let mut screen = vec![0u8; W * H * 4];

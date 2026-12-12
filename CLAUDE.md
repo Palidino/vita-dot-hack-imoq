@@ -450,4 +450,40 @@ cloned beside the repo (gitignored).
     with the Mac; heap 57-59 MB in stream 5. Streams 4 and 5 run 22-27
     fps (the game's step 25-38 ms; stream 6 30 fps), with a 3-5 s pause
     as each loads: the next costs to look at there.
+- Event 4's cutscenes and dungeon (2026-12-12): streams 4 and 5 hold
+  30 fps on the Vita (were 21-27) but for loads; dungeon room changes
+  0.2-0.5 s (were 2-4.8 s). What it took:
+  - The GPU was the limit there (33-46 ms a frame, the CPU sides 11 ms):
+    model draws with an alpha test. A test is a `discard` in gl_models'
+    shader, and with it, or with blending, the Vita's GPU cannot skip
+    hidden fragments. `soft::batch` now draws without the test where no
+    fragment can fail it, and without blending too where every
+    fragment's alpha is 1 (the field's 258 tested draws); else a mesh's
+    triangles whose every texel is opaque (GS alpha >= 0x80, vertices'
+    alpha full; a scrolling axis counts whole) are drawn first, plain
+    (`soft::batch::Split`, `MeshDraw::split_indices`, a second index
+    buffer in gl_models; a draw's `first` / `count` pick the part), the
+    rest in the test's passes. Pixels: field frames the same as before;
+    stream 4 frames within 5 / 255 at a few dozen pixels (a split mesh's
+    own triangle order). `OPAQUE_SPLIT` off, or field_probe `NOSPLIT=1`,
+    draws as before. Bench digests: batch `8a287b8a613716db`, draws
+    `828e690e3844e9d9` (verts, meshes and buffers unchanged).
+  - Measuring the GPU: `finish` flag file times `glFinish` before each
+    swap ("gpu finish" in the stats); `gpuskip` leaves out or untests a
+    kind of draw a frame in turn (`gl_draw::SKIP_KINDS`; the screen
+    flickers). vitaGL ends the scene at the swap, so no per-draw GPU time.
+  - Room changes rebuild the world, its effects and the field UI: scene
+    files now come from `SceneFile::read_kept` (shared while held, the
+    last 96 kept; `forget_kept` before a stream loads keeps only the
+    bodies, `*body`, ~0.9 s each to parse on the Vita), the field UI's
+    textures are looked up once (`WindowTexture::read_named`), and
+    `Iso::volume` is kept by the image's path. Frame digests unchanged
+    (events 3, 4, 10-12; `alloc_probe` now leaves out `VolumeMesh::key`,
+    a count of meshes made); Mac peaks 1-7 MB higher.
+  - Stream step: drawing a stream scene works each node's world matrix
+    once (`Scene::world_memo`); `vu0::apply` inline. Stream 4 step 8-11
+    ms (was 19-25), stream 5 16-23 (25-38).
+  - Left: each stream's load (~1 s of step, up to 2.5 s a frame with
+    the drawing side: mostly inflating the scene's head and parsing it),
+    and the frame reads at stream 5's end (gl 23 ms there).
 

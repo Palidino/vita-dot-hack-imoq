@@ -250,6 +250,7 @@ impl Archive {
     /// of 0.1-0.2 MB and then its frame records, to 83 MB in one file
     /// (`str0120`): those are read as they play ([`Archive::open_member`]).
     pub fn inflate_head_shared(&self, name: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+        let _p = crate::prof::scope(crate::prof::HEAD_INFLATE);
         let key = format!("{name}\0head");
         let held = self.shared.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(std::sync::Weak::upgrade);
         if let Some(b) = held {

@@ -7,6 +7,12 @@
 //! frame and a backtrace: on the Vita's 192 MB heap, fragmented, such a
 //! block can fail with plenty free in all.
 //!
+//! `SLOW_MS=x` prints each step over x ms with the profile's scopes;
+//! `ALPHA_STATS=1` counts the model draws by state every 300 frames (whole
+//! or a `soft::batch::Split` part, alpha test, blend). The frame digests
+//! leave out shadow meshes' buffer keys (`VolumeMesh::key`), a count of the
+//! meshes made.
+//!
 //! PINEY_HOME=DIR cargo run -p vita-step --example alloc_probe --release -- DISC.iso STORY PADS [FRAMES]
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -236,7 +242,21 @@ fn main() {
         pad.read(raw);
         let wide = if session.in_area() { 83.0f32 } else { 0.0 };
         piney_desktop::HUD_WIDE.store(wide.to_bits(), Relaxed);
+        // SLOW_MS=x: each step over x ms, with the profile's scopes.
+        let slow = std::env::var("SLOW_MS").ok().and_then(|v| v.parse::<f64>().ok());
+        piney_data::prof::ON.store(slow.is_some(), std::sync::atomic::Ordering::Relaxed);
+        let (p0, t0) = (piney_data::prof::snapshot(), std::time::Instant::now());
         let frame = session.step(&pad);
+        if let Some(ms) = slow {
+            let took = t0.elapsed().as_secs_f64() * 1e3;
+            if took > ms {
+                println!(
+                    "step {n} {took:.1} ms: {} | {}",
+                    piney_data::prof::between(&p0, &piney_data::prof::snapshot(), 0.05),
+                    session.title()
+                );
+            }
+        }
         {
             // Every frame's contents, hashed as Debug prints them.
             struct H<'a>(&'a mut std::collections::hash_map::DefaultHasher);
@@ -246,7 +266,16 @@ fn main() {
                     Ok(())
                 }
             }
-            let _ = std::fmt::Write::write_fmt(&mut H(&mut digest), format_args!("{frame:?}"));
+            // Shadow meshes' buffer keys (`VolumeMesh::key`) count the
+            // meshes made, files read again included: left out.
+            let text = format!("{frame:?}");
+            let mut rest = text.as_str();
+            while let Some(i) = rest.find("VolumeMesh { key: ") {
+                let (head, tail) = rest.split_at(i + "VolumeMesh { key: ".len());
+                let _ = std::fmt::Write::write_str(&mut H(&mut digest), head);
+                rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            let _ = std::fmt::Write::write_str(&mut H(&mut digest), rest);
         }
         // As vita-step's drawing thread: the stream's archive, the caches
         // trimmed, then the files the step read made ready to draw.
@@ -273,6 +302,28 @@ fn main() {
                     b.convert_time.as_secs_f64() * 1e3,
                     b.to_gl_time.as_secs_f64() * 1e3
                 );
+            }
+            if std::env::var_os("ALPHA_STATS").is_some() && n % 300 == 150 {
+                let mut kinds = std::collections::BTreeMap::<String, (u32, usize)>::new();
+                for d in b.draws.iter().filter(|d| d.mesh.is_some()) {
+                    let s = &d.state;
+                    let k = format!(
+                        "{} test {:?} blend {} zwrite {} ztest {:?} tex {}",
+                        if d.count > 0 { if d.first == 0 { "OPAQUE PART" } else { "rest part" } } else { "whole" },
+                        s.alpha_test,
+                        s.blend.map_or("off".to_string(), |b| format!("{:?}/{:?}", b.src, b.dst)),
+                        s.z_write,
+                        s.z_test,
+                        s.tex.is_some()
+                    );
+                    let e = kinds.entry(k).or_default();
+                    e.0 += 1;
+                    e.1 += d.count / 3;
+                }
+                println!("alpha at {n}:");
+                for (k, (c, t)) in kinds {
+                    println!("  {c:4} draws {t:6} tris (of split parts) {k}");
+                }
             }
             drop(b);
             BATCH_US.fetch_add(t.elapsed().as_micros() as usize, Relaxed);
