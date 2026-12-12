@@ -262,7 +262,19 @@ fn main() {
                 }
             }
             let t = std::time::Instant::now();
-            let _ = piney_desktop::soft::batch::batch_with(&frame, assets, true);
+            let b = piney_desktop::soft::batch::batch_with(&frame, assets, true);
+            if std::env::var_os("BATCH_STATS").is_some() && n % 300 == 150 {
+                println!(
+                    "batch at {n}: {} cpu verts, {} draws, {} gpu meshes, {} skipped, convert {:.2} ms, to-gl {:.2} ms",
+                    b.verts.len(),
+                    b.draws.len(),
+                    b.meshes.len(),
+                    b.skipped,
+                    b.convert_time.as_secs_f64() * 1e3,
+                    b.to_gl_time.as_secs_f64() * 1e3
+                );
+            }
+            drop(b);
             BATCH_US.fetch_add(t.elapsed().as_micros() as usize, Relaxed);
         });
         piney_game::handle(session.take_events(), Some(&audio));

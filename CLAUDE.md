@@ -419,7 +419,13 @@ cloned beside the repo (gitignored).
     `PEAK_DUMP=MB` the same the first time the heap passes MB.
   - Slow, not crashing: event 11's first stream in Mac Anu (the area's
     set-up pass, "loading 1 - the pass at phase 2", ~2,200 frames when
-    not skipped) draws at 11-13 fps on the Vita: batch 60-70 ms, ~10k
-    triangles, no reads. Same before the memory work (Mac batch 0.47 ms
-    then, 0.38 now; ordinary play ~0.06). Not yet looked into.
+    not skipped) drew at 11-13 fps on the Vita (batch 60-70 ms): two skins
+    in `str0150e` have 57 and 60 nodes, past the GPU skin's 48, so 32k
+    vertices a frame went through `convert::mmat`. `SKIN_NODES` is 64 now
+    (gl_models' `u_nodes[256]`, `u_bones[192]`): batch ~3 ms, 27-30 fps.
+    GPU check (`field_probe STORY=11 PADS=idle CHECK=300`): the two skins
+    0 pixels off. Over the whole story (`PINEY_SURVEY_VITA`) the only
+    models still on the CPU are `field_k`'s eight small skins (49 nodes and
+    vertex edits, ~59 triangles each). Bench digest `meshes` is now
+    `de8488d522026554` (64 node slots a skin); the others are unchanged.
 
