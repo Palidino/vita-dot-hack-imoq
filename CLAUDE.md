@@ -428,4 +428,26 @@ cloned beside the repo (gitignored).
     models still on the CPU are `field_k`'s eight small skins (49 nodes and
     vertex edits, ~59 triangles each). Bench digest `meshes` is now
     `de8488d522026554` (64 node slots a skin); the others are unchanged.
+  - Third crash (2026-12-12, a player's report): event 4's desktop
+    streams after the Gott statue room, choppy sound then a crash after
+    Aura hands Orca the book. Stream 5's scene `str0120` is 0.2 MB of
+    set-up and 83 MB of frame records (20 MB of it voice), inflated as one
+    block, plus a million-entry record list (Mac peak 179 MB). Stream
+    scenes now hold only the bytes to the end of the Frame chunk
+    (`Archive::inflate_head_shared`, `ccs::frame_end`; shared with the
+    drawing side's overlay, which reads no records); the records are
+    walked as they play (`StreamFile::record_at`; a scene's cursor and
+    frame table are file offsets) through a window inflated on from the
+    disc (`Archive::open_member`, kept 1 MB behind; an earlier place
+    inflates from the member's start again). Resident files
+    (`StreamFile::read`) are held whole as before. Mac peaks: event 4's
+    stream 5 179 -> 68 MB; events 10 / 11 / 12 167 / 166 / 157 -> 87 /
+    93 / 102. Frame digests unchanged (events 3, 4, 10-12 in
+    `alloc_probe`), bench digests unchanged; test
+    `streamed_records_are_the_whole_files`. piney-game's
+    `record_story_4_end` writes event 4's pads to the end of stream 6.
+    On the Vita (`story` 4 with those pads) it plays to the end in step
+    with the Mac; heap 57-59 MB in stream 5. Streams 4 and 5 run 22-27
+    fps (the game's step 25-38 ms; stream 6 30 fps), with a 3-5 s pause
+    as each loads: the next costs to look at there.
 

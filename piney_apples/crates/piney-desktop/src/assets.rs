@@ -97,7 +97,17 @@ pub struct SceneFile {
 
 impl SceneFile {
     pub fn read(archive: &Archive, stem: &str) -> Result<Self> {
-        let ccs = Ccs::parse_shared(archive.inflate_shared(stem)?)?;
+        Self::of(stem, Ccs::parse_shared(archive.inflate_shared(stem)?)?)
+    }
+
+    /// [`SceneFile::read`] without the file's frame records
+    /// ([`Archive::inflate_head_shared`]): a stream's scene as the game's
+    /// stream and the drawing side share it.
+    pub fn read_head(archive: &Archive, stem: &str) -> Result<Self> {
+        Self::of(stem, Ccs::parse_shared(archive.inflate_head_shared(stem)?)?)
+    }
+
+    fn of(stem: &str, ccs: Ccs) -> Result<Self> {
         let scene = Scene::read(&ccs)?;
         let anims = Animation::all(&ccs, &scene)?;
         let anim_by_name = anims

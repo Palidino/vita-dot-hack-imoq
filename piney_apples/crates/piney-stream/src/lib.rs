@@ -380,7 +380,7 @@ impl Stream {
         let mut loaded = Loaded { files: resident, pcm_track, volume };
         for e in &files.preload {
             let m = member(&members, e)?;
-            loaded.files.push(StreamFile::read(&archive, &m.stem)?);
+            loaded.files.push(StreamFile::read_streamed(&archive, &m.stem)?);
         }
         let mut s = Stream {
             def,
@@ -565,7 +565,7 @@ impl Stream {
         let f = match self.loaded.files.iter().position(|f| f.stem == stem && e.kind == table::TYPE_ON_MEMORY) {
             Some(f) => f,
             None => {
-                self.loaded.files.push(StreamFile::read(&self.archive, &stem)?);
+                self.loaded.files.push(StreamFile::read_streamed(&self.archive, &stem)?);
                 self.loaded.files.len() - 1
             }
         };
