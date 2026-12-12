@@ -175,8 +175,7 @@ cloned beside the repo (gitignored).
    on the CPU. Step (52-68 ms): profile on the console (libperf, needs its
    kernel plugin in the tai config: ask first). Saving works on the console
    (`ux0:data/dothack/card/`, 2026-12-09).
-2. Movies: done (60 fps, streamed). Left: BGM streams (`bgm_stream`)
-   read whole.
+2. Movies: done (60 fps, streamed). BGM streams too (2026-12-11).
 3. Sound (piney-audio's mixer rendered headless into sceAudio), then the
    frame-buffer effects.
 - Sound (2026-12-08): `crates/vita-step/src/sound.rs`. piney-audio's
@@ -367,3 +366,60 @@ cloned beside the repo (gitignored).
   `SPARSE=1`, `QUICK=1`, `NOSHADOWS=1`; `cargo test --release -p
   piney-game record_story_4_stream_3 -- --ignored` writes the dungeon
   walk to stream 3 as pads (needs `work/infection/infection.iso`).
+- Cutscene crash (2026-12-11): players reported crashes in cutscenes on
+  the Vita (not on the Switch port). Found: `Audio::bgm_stream` read a
+  whole BGM.BIN track into one Vec (event 11's hacking scene: 39.5 MB);
+  on the fragmented heap that failed with 92 MB free ("memory allocation
+  of 39517641 bytes failed", an abort) after a 5.7 s step. Tracks now
+  stream (`BgmFeed`: 2 s ahead, 0.5 s read a piece from `Audio::frame`,
+  outside the mixer's lock); `fed_bgm_renders_as_the_whole_track` checks
+  the samples against the whole track, loop included. The memory line now
+  reads heap in use and free of the 192 MB (it printed mallinfo's free
+  inside the arena only, always ~1 MB).
+  - Finding crashes: piney-game `story_survey` / `infection_whole_story`
+    with `PINEY_SURVEY_VITA=1` run vita-step's step switches and batch
+    every frame (whole story to the staff roll: no panic);
+    `PINEY_SURVEY_PADS=DIR` writes each start's pads. vita-step's `story`
+    flag file (text: the event number) starts there with no card and
+    replays `ux0:data/dothack/pads.txt` on the game's thread. The replay
+    does not always stay in step on the console (event 10's desktop
+    setup ended at frame 291 in one run, 1239 in the next; cause not
+    found), so later scenes may differ from the Mac's.
+  - Second crash, event 12 (Mac Anu -> field, a stream loading): "memory
+    allocation of 30679040 bytes failed". Loading a script stream held,
+    at once: its members read raw (27 MB), copied into an archive (29),
+    the scene inflated by doubling (to 64), every `Ccs::walk` chunk list
+    (32 MB each, made by five readers), the record list grown by doubling,
+    the drawing side's own copy of the scene (48), and the stream it
+    replaced (the game's and the drawing thread's). Now, all exact (frame
+    digests in `alloc_probe` unchanged over 6,000 frames of events 10 and
+    12; bench digests unchanged):
+    - a stream's archive stays on the disc (`Archive::image_members`,
+      placed by the stream table; `load::Gather` reads only each member's
+      gzip header). Inflating from an image streams through
+      (`ImageSpan`, the file locked a read at a time), at the record's
+      inflated size (`Member::inflated`);
+    - `Ccs::chunks()` walks lazily (`walk()` is built on it);
+    - `Ccs::data` is an `Arc<Vec<u8>>`; `Archive::inflate_shared` hands
+      the game and the drawing side one copy while either holds it;
+    - `ev_host::stream` drops the playing stream before loading the next
+      and calls `piney_game::BEFORE_STREAM_LOAD`: vita-step's drawing
+      thread then lets go of its overlay (`RELEASE`; the game's thread
+      waits up to 0.5 s);
+    - `SndData::on_disc`: SNDDATA.BIN (40 MB) stays on the disc, a bank
+      read as it loads (`banks_on_disc_load_as_in_memory`).
+    Mac peaks: event 12's stream 328 -> 157 MB, event 11's hacking scene
+    (from event 10) 492 -> 168 MB; between scenes ~40-90 MB, was ~50 more.
+  - `examples/alloc_probe.rs` (vita-step): `PINEY_HOME=... alloc_probe
+    DISC STORY PADS [FRAMES]` plays a story start with the pads as the
+    Vita does (step switches, preload, GPU batch, sound) and prints live
+    and peak heap every 300 frames with a digest of the frames; `BIG=n`
+    prints a backtrace for each allocation of n bytes or more, `HELD_AT=N`
+    lists the blocks over 1 MB held at frame N by where they were made,
+    `PEAK_DUMP=MB` the same the first time the heap passes MB.
+  - Slow, not crashing: event 11's first stream in Mac Anu (the area's
+    set-up pass, "loading 1 - the pass at phase 2", ~2,200 frames when
+    not skipped) draws at 11-13 fps on the Vita: batch 60-70 ms, ~10k
+    triangles, no reads. Same before the memory work (Mac batch 0.47 ms
+    then, 0.38 now; ordinary play ~0.06). Not yet looked into.
+

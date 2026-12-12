@@ -78,6 +78,19 @@ fn run(
     // The sound's banks load on the second core while the game boots.
     #[cfg(target_os = "vita")]
     let banks = crate::sound::load(disc);
+    // A stream about to load: the drawing thread lets go of the one before
+    // (it can be drawing that one's last frame; half a second at most).
+    let _ = piney_game::BEFORE_STREAM_LOAD.set(Box::new(|| {
+        use std::sync::atomic::Ordering::SeqCst;
+        crate::RELEASE.store(1, SeqCst);
+        let t = Instant::now();
+        while crate::RELEASE.load(SeqCst) == 1 && t.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if crate::RELEASE.swap(0, SeqCst) != 2 {
+            eprintln!("vita-step: the drawing thread kept the last stream");
+        }
+    }));
     let mut session = match crate::boot(Path::new(disc)) {
         Ok((s, archive)) => {
             let _ = booted.send(Ok(archive));
@@ -113,8 +126,19 @@ fn run(
     let mut pad = Pad::default();
     let mut n = 0u64;
     let mut in_movie = false;
+    // `story` with `pads.txt`: the survey's pad reports replayed a step a
+    // line, then the player's pad.
+    let replay = crate::story_pads();
     loop {
-        let raw = *pad_now.lock().unwrap_or_else(|e| e.into_inner());
+        let mut raw = *pad_now.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = replay.get(n as usize) {
+            raw = *r;
+            if n % 300 == 0 {
+                println!("vita-step: story frame {n}: {}", session.title());
+            }
+        } else if !replay.is_empty() && n as usize == replay.len() {
+            println!("vita-step: story pads done at frame {n}: {}", session.title());
+        }
         pad.read(&raw);
         let wide = if session.in_area() { hud } else { 0.0 };
         piney_desktop::HUD_WIDE.store(f32::to_bits(wide), std::sync::atomic::Ordering::Relaxed);

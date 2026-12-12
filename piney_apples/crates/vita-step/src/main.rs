@@ -93,6 +93,37 @@ const NO_SHADOWS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/noshado
 const NARROW: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/narrow" } else { "/tmp/dothack-narrow" };
 
 /// The folder standing for memory card slot 1.
+/// When this file is there (its text a story event's number), the game
+/// starts at that event's start point (`Session::at_story_event`, no
+/// card), and [`STORY_PADS`] is replayed: for playing cutscenes as the
+/// survey (piney-game `story_survey`, `PINEY_SURVEY_PADS`) played them.
+const STORY: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/story" } else { "/tmp/dothack-story" };
+/// [`STORY`]'s pad reports, a step a line (`buttons analog lx ly rx ry`).
+const STORY_PADS: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/pads.txt" } else { "/tmp/dothack-pads.txt" };
+
+/// [`STORY_PADS`] when [`STORY`] is there.
+pub(crate) fn story_pads() -> Vec<piney_input::Raw> {
+    if !Path::new(STORY).exists() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(STORY_PADS) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let v: Vec<u32> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            let &[b, a, lx, ly, rx, ry] = v.as_slice() else { return None };
+            Some(piney_input::Raw {
+                buttons: piney_input::Buttons(b),
+                analog: a != 0,
+                lx: lx as u8,
+                ly: ly as u8,
+                rx: rx as u8,
+                ry: ry as u8,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 const CARD: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/card" } else { "/tmp/dothack-card" };
 
 /// Files and textures read from the disc that are kept before all are
@@ -227,6 +258,12 @@ impl Stats {
 
 /// L + R + SELECT + START (the PS2 bits [`present::poll`] maps them to:
 /// L1, R1, SELECT, START): back to LiveArea. START alone is the game's.
+/// The game's thread asks the drawing thread to let go of the stream it
+/// drew (its archive and files, a frame behind the game's) before the next
+/// stream loads ([`piney_game::BEFORE_STREAM_LOAD`]): 1 asked, 2 done. The
+/// two streams together ran past the heap (event 11's hacking scene).
+pub(crate) static RELEASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 const QUIT: Buttons = Buttons(Buttons::L1.0 | Buttons::R1.0 | Buttons::SELECT.0 | Buttons::START.0);
 
 /// Turns off the step's work for what gl_draw does not draw
@@ -410,7 +447,18 @@ fn main() {
         // The pad the game's next step reads.
         *pad_now.lock().unwrap_or_else(|e| e.into_inner()) = raw;
         let tw = std::time::Instant::now();
-        let Ok(game::Stepped { frame, step, in_scene, frame_rate, overlay, title: t }) = frames.recv() else {
+        let next = loop {
+            use std::sync::atomic::Ordering::SeqCst;
+            if RELEASE.load(SeqCst) == 1 {
+                assets.set_overlay(None);
+                let _ = RELEASE.compare_exchange(1, 2, SeqCst, SeqCst);
+            }
+            match frames.recv_timeout(std::time::Duration::from_millis(1)) {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                got => break got.ok(),
+            }
+        };
+        let Some(game::Stepped { frame, step, in_scene, frame_rate, overlay, title: t }) = next else {
             eprintln!("vita-step: the game's thread stopped");
             present::failed();
         };
@@ -562,9 +610,9 @@ fn main() {
             volumes_before = (gpu.shadows.volumes, gpu.shadows.draws, gpu.shadows.made);
             #[cfg(target_os = "vita")]
             {
-                let (heap, user) = free_memory();
+                let (used, free, user) = free_memory();
                 println!(
-                    "vita-step: memory: heap {heap} MB free of {}, system {user} MB free",
+                    "vita-step: memory: heap {used} MB in use, {free} MB free of {}; system {user} MB free",
                     _newlib_heap_size_user >> 20
                 );
             }
@@ -642,7 +690,10 @@ fn main() {
 /// The newlib heap's free bytes (`mallinfo`'s fordblks) and the system's
 /// free user memory (`sceKernelGetFreeMemorySize`), in MB.
 #[cfg(target_os = "vita")]
-fn free_memory() -> (u32, u32) {
+/// The heap's bytes in use and free (what is left of
+/// `_newlib_heap_size_user`, taken from the system or not), and the
+/// system's free user memory, in MB.
+fn free_memory() -> (u32, u32, u32) {
     #[repr(C)]
     struct MallInfo([u32; 10]);
     #[repr(C)]
@@ -661,7 +712,10 @@ fn free_memory() -> (u32, u32) {
         let m = mallinfo();
         let mut info = FreeInfo { size: size_of::<FreeInfo>() as i32, user: 0, cdram: 0, phycont: 0 };
         sceKernelGetFreeMemorySize(&mut info);
-        (m.0[8] >> 20, (info.user.max(0) as u32) >> 20)
+        // mallinfo: arena (taken from the system), in use, free in the arena.
+        let (arena, used, free) = (m.0[0], m.0[7], m.0[8]);
+        let free = _newlib_heap_size_user.saturating_sub(arena) + free;
+        (used >> 20, free >> 20, (info.user.max(0) as u32) >> 20)
     }
 }
 
@@ -697,7 +751,11 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     // Every file the game reads from here on is read for drawing too, as
     // the game reads it (see the frame loop).
     piney_data::archive::NOTE_INFLATED.store(true, std::sync::atomic::Ordering::Relaxed);
-    let session = if Path::new(FIELD).exists() {
+    let story = std::fs::read_to_string(STORY).ok().and_then(|t| t.trim().parse::<i32>().ok());
+    let session = if let Some(n) = story {
+        println!("vita-step: story event {n}");
+        Session::at_story_event(PathBuf::from(disc), archive.clone(), None, n)?
+    } else if Path::new(FIELD).exists() {
         Session::new_game_in_field(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)), 14)?
     } else if Path::new(TOWN).exists() || Path::new(PLAY_TOWN).exists() {
         Session::new_game_in_town(PathBuf::from(disc), archive.clone(), Some(PathBuf::from(CARD)))?
