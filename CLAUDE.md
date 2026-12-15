@@ -186,6 +186,14 @@ cloned beside the repo (gitignored).
   screen (vita-agent's injected L / R never reach `present::poll`).
   Still 4:3-looking: a lighter box in the boot stream (desktop setup
   stream 2), there before this work.
+  Half-pixel (2026-12-14): soft_batch puts vertices half a *frame* pixel
+  right and down (GS vs GL sampling); scaled to the screen that is past
+  window pixel 0's centre, so full-frame sprites (the menu backdrop,
+  fades) left the window's first row and column bright. gl_draw now
+  places them 7/16 of a *window* pixel in (projection translate for the
+  fixed-function draws, `u_pixel` in gl_models' and gl_shadows' shaders;
+  exactly 1/2 puts edges through pixel centres, which GL may leave out).
+  GPU check 0 pixels off; checked on the Vita.
 - LiveArea and splash: `port/vita-step/art/` holds the original pictures,
   `port/vita-step/sce_sys/` the 8-bit indexed PNGs the Vita takes (icon0
   128x128, pic0 960x544, livearea bg 840x500 and startup 280x158, with
