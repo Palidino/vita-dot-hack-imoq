@@ -156,6 +156,36 @@ cloned beside the repo (gitignored).
   (`map::area_frame`), and widens the sprite cull (`sprite.rs`) by it.
   The pixel check (`check.rs`) runs once a run: every 300 frames it held
   the screen 1.4-2.4 s, the "pauses" seen in test runs.
+- Menus, the title, the desktop and The World's top page wide
+  (2026-12-14, checked on the Mac and the Vita): the field's pause / menu backdrop
+  (8 tiles, tinted 64 at alpha 208 over the 4:3 frame) spans the screen:
+  `gl_draw::frame_layers` stretches a run of one-coloured translucent
+  textured 2D triangles that together cover the frame. The title, the
+  desktop and the top page (`Session::in_menus`) are drawn wide; their
+  models are fitted by `piney_desktop::wide_fit` (`MeshDraw::wide_fit`,
+  gl_models' `u_wide`): `Stretch` for backgrounds (the title's plane,
+  patterns, code lines and New Game shatter in `title1_st1` / `title1`;
+  every `xddwall*` wallpaper; `xdttopen0`'s top page parchment and the
+  town picture in its hole, 351 / 356, and the Board's parchment, 343),
+  `Edges` for bars (`xddesk01` 845 847 860 862, `xdttopen0` 362: vertices
+  on the frame's edge go to the screen's), the rest (logos, menu labels,
+  icons, the ALTIMIT wheel, the sword, the board window) as before. Model
+  numbers were found by drawing each model alone (`gl_probe WIDE=1
+  EACH_MODEL=N`). Not seen: the desktop's News / Data screens (event 10's
+  desktop keeps to the mailer). `field_probe STORY=10` with pads reaches
+  the top page (close the mail with circle twice, up, cross).
+  In those menus (`Renderer::clip_frame`, set by vita-step when
+  `in_menus` and not `in_scene`) whatever stays at the frame's scale -
+  textured 2D, `WideFit::Frame` models - is scissored to the 4:3 frame:
+  the desktop parks its unused windows just off the frame's left and the
+  top page slides its words in from the right, which showed in the side
+  bands. On the Vita (save in slot 1, Data01): title, DATALOAD, name
+  entry, desktop with Mailer / News / Accessory / Audio / Data, top
+  page, Board, Mac Anu and the field's menu backdrop all right; title
+  57-60 fps, town 29.3. `shot` flag file: SELECT + SQUARE writes the
+  screen (vita-agent's injected L / R never reach `present::poll`).
+  Still 4:3-looking: a lighter box in the boot stream (desktop setup
+  stream 2), there before this work.
 - LiveArea and splash: `port/vita-step/art/` holds the original pictures,
   `port/vita-step/sce_sys/` the 8-bit indexed PNGs the Vita takes (icon0
   128x128, pic0 960x544, livearea bg 840x500 and startup 280x158, with

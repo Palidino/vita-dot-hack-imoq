@@ -275,6 +275,8 @@ pub struct MeshDraw {
     /// a draw of this mesh with a `count` draws that many of
     /// [`MeshDraw::split_indices`] from `first`.
     pub split: Option<Rc<Split>>,
+    /// How a wide window draws it ([`crate::wide_fit`]).
+    pub wide_fit: crate::WideFit,
 }
 
 /// Whether a model draw whose alpha test can fail is drawn in parts
@@ -920,6 +922,7 @@ pub fn file_meshes(assets: &mut Assets, stem: &str) -> Vec<MeshDraw> {
                 frame_uv: None,
                 edits: None,
                 split: None,
+                wide_fit: crate::WideFit::Frame,
             });
         }
     }
@@ -1504,6 +1507,7 @@ impl<'a> Builder<'a> {
                         opaque: !m.tex.use_alpha || fixed_alpha(&m.state).is_some(),
                     }),
                     split: None,
+                    wide_fit: crate::wide_fit(&m.file, m.model),
                 });
                 // An alpha test's failing pass ([`Builder::states`]' second)
                 // when no fragment can fail it: the least the vertex shader

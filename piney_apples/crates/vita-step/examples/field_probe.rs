@@ -215,6 +215,7 @@ fn main() {
         let gpu = gl.models_ready();
         let b = soft::batch::batch_with(&frame, &mut assets, gpu);
         batch_t += t1.elapsed();
+        gl.clip_frame = session.in_menus() && !session.in_scene();
         skipped += b.skipped;
         tris += b.verts.len() / 3;
         gl.draw(&b, view);
