@@ -204,6 +204,34 @@ cloned beside the repo (gitignored).
   install: an update over the app copies only icon0 into the LiveArea's
   cache (`ur0:appmeta/DHACK0003`), and VitaShell's Refresh LiveArea did
   not help. Delete the bubble first.
+- Upstream merge (2026-12-15): piney_apples upstream `992f891` (0.1.14:
+  save states, rewind, fast forward, "carry" between scenes, `Keyed` disc
+  data) merged over our fork point `6f3b808`. Future syncs: a merge commit
+  with upstream as second parent, `-X subtree=piney_apples`. Kept for the
+  Vita, and how they fit upstream's states:
+  - save states, rewind, fast forward and settings are `window`-only in
+    piney-game (zstd only with them: no C build for the Vita);
+  - palettes are `KeyedSync<Colours>` (Arc), so frames still cross from
+    the game's thread to the drawing thread;
+  - `Audio::set_streamed(true)` (vita-step and the probes) keeps BGM.BIN
+    tracks fed from the disc and movie / cutscene sound let go of as it
+    plays; off (upstream's default) a track is read whole, as states need;
+  - draw-only data (`ShadowVolume`s, `StreamFile`'s record window, a
+    worker-decoded `Movie`'s source) is skipped by serde or copied empty;
+    `Movie` clones whole only when decoded in place;
+  - archives kept on the disc carry upstream's `Origin` (`Gather` notes
+    each member's `MemberAt`); `SceneFile::read_kept` holds `Keyed` files.
+  Checked: workspace (all targets, less piney-launcher: gpui needs Xcode's
+  Metal compiler), the Vita build, the memory tests; alloc_probe events 3,
+  4, 10-12 (no panic, peaks 60-106 MB). Old pad files drift from the new
+  logic; event 4's were made again (`record_story_4_end`). On the Vita:
+  boot, logos, opening and title replays 6.5 min at 60 fps; town 30 fps;
+  field 14 30.6; opening cutscene 30.1; event 4 to stream 6 in step with
+  the Mac (heap peak 65 MB); event 12 to field 17 in step (97 MB); event
+  10 to Mac Anu in step (30.4 fps, 65 MB). Event 12's field 17 fight runs
+  18-21 fps on the Vita (step 48-55 ms): there before the merge (the Mac
+  replay of frames 4800-6000: 5.8 s before, 6.1 after) - the next field
+  step cost to look at.
 
 ## Next
 
