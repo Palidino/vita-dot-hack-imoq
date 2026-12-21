@@ -233,6 +233,24 @@ cloned beside the repo (gitignored).
   replay of frames 4800-6000: 5.8 s before, 6.1 after) - the next field
   step cost to look at.
 
+- Cross saves (2026-12-21): `piney_apples/crates/piney-cloud` keeps the
+  memory card folder in a secret GitHub gist (one gzipped base64 `.card`
+  file per volume folder, `piney-cross-save.json` with hashes); linked by
+  GitHub's device flow (OAuth app `Ov23lizyMnG2ucz6LzKO`, scope `gist`).
+  Which way a volume goes is by hashes against the last sync
+  (`synced.json`), never clocks; both changed: the player picks. Vita side
+  `crates/vita-step/src/cloud.rs`: SceMsgDialog screens over the splash
+  before the game starts (`src/dialog.c` shim, `vglSwapBuffers(1)`), SELECT
+  held at boot for the menu; uploads ~3 s after the game's last card write
+  (`piney_desktop::card::WRITES`) on a low-priority thread of the mixer's
+  core (an upload 1.9 s, 60 fps held). State in `ux0:data/dothack/cloud/`.
+  HTTPS is ureq + rustls + ring + webpki-roots; ring lists no "vita" for
+  its ARM assembly, so `build.sh` builds a copy of the registry's ring with
+  it added (`--config patch.crates-io.ring.path`, Cargo.lock put back).
+  Checked on the console with the Switch port: a conflict chosen on the
+  Switch, downloaded on the Vita, saved there, picked up on the Switch.
+  `docs/cross-saves.md` is the porting guide.
+
 ## Next
 
 1. The World at 30 fps needs step + batch + gl under 33 ms. Batch: move
