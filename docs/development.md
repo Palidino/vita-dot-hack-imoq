@@ -99,6 +99,26 @@ The examples in `crates/vita-step/examples/` run the same code on a PC:
 The OSMesa probes need Mesa (`LIBRARY_PATH=/opt/homebrew/lib` with
 Homebrew on macOS).
 
+`vita_view` (Mac only) plays the game live in a window through the Vita's
+drawing code (`gl_draw`, `gl_models`, `gl_shadows`, `movie`, the
+widescreen rules) on the Mac's GPU, with sound, the keyboard and pads:
+
+```sh
+cd piney_apples && cargo run -p vita-step --example vita_view --release -- ../disc/infection.iso
+```
+
+`START=town|opening|field|story:N` starts as the flag files do; `Z` turns
+widescreen off and on, `P` writes a screenshot, `SHOTS=N,M` at those
+frames. The memory card is `piney_apples/work/vita-view/<disc>/card`. It
+draws into a 960 x 544 framebuffer (`gl_draw::SCREEN_FRAMEBUFFER`) shown
+scaled, in a legacy OpenGL 2.1 context made with AppKit directly (glutin
+offers only the core profiles, where GLSL 1.20 and the fixed-function
+calls fail). The picture reaches the window as a textured quad, with the
+window's own framebuffer bound at the swap: Apple's OpenGL showed nothing
+(the window's grey) for a `glBlitFramebuffer` into it, or with another
+framebuffer bound when the buffer is flushed. Its speed is the Mac's, not the Vita's, and vitaGL's own
+faults don't show in it.
+
 ## Things learned the hard way
 
 - newlib's `off_t` is 32-bit: std's seek and metadata wrap past 2 GiB, so

@@ -7448,9 +7448,11 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "glam",
+ "objc2 0.6.4",
  "piney-audio",
  "piney-build",
  "piney-cloud",
+ "piney-controls",
  "piney-data",
  "piney-desktop",
  "piney-draw",
@@ -7458,6 +7460,7 @@ dependencies = [
  "piney-gs",
  "piney-input",
  "piney-mpeg",
+ "winit",
 ]
 
 [[package]]

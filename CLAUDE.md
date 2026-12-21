@@ -257,6 +257,10 @@ cloned beside the repo (gitignored).
   message of ~270 bytes ("Parameter Error : 9", the dialog ends at once):
   `fatal` cuts to 240 and falls back to the first paragraph. vita-agent's
   injected CROSS highlights the dialog's OK but did not press it.
+- `vita_view` example (2026-12-21, Mac): the game live in a window through
+  vita-step's GL code on the Mac's GPU (legacy OpenGL 2.1 via
+  NSOpenGLContext; `gl_draw::SCREEN_FRAMEBUFFER` stands for the screen),
+  sound and pads; town 30 fps. docs/development.md has the keys.
 
 ## Next
 
