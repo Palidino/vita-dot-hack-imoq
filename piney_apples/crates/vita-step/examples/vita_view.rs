@@ -13,7 +13,9 @@
 //! R2, C / V L3 / R3, Tab START, Backspace SELECT, I J K L the right stick;
 //! gamepads as the desktop reads them. And the window's own: Z widescreen
 //! on / off (4:3 everywhere, as the `narrow` flag file), P a screenshot
-//! (PNG of the 960 x 544 screen, in the card's folder), Escape quits.
+//! (PNG of the 960 x 544 screen, in the card's folder), M the frame's
+//! models listed and each drawn alone (`EACH=N,M` at those frames),
+//! Escape quits.
 //!
 //! LIBRARY_PATH=/opt/homebrew/lib cargo run -p vita-step --example vita_view --release -- DISC.iso
 //!
@@ -24,8 +26,11 @@
 //! logos, with the memory card folder `CARD` (default
 //! `work/vita-view/card` beside the disc's port data home, see below).
 //! `PINEY_HOME` as for the probes (default `/tmp/dothack-piney`, where
-//! the probes keep the port data). `MUTE=1`: no sound. `SHOTS=N,M`:
-//! screenshots at those frames too.
+//! the probes keep the port data). `INFECTION=path`: Infection's disc,
+//! which a later volume's port data is made with (default `infection.iso`
+//! beside the disc given). `MUTE=1`: no sound. `SHOTS=N,M`:
+//! screenshots at those frames too; `PRESS=N:button,...` presses a button
+//! (start, cross, up, ...) at frame N.
 #![allow(unsafe_code)]
 
 #[path = "../src/gl_draw.rs"]
@@ -159,6 +164,10 @@ mod mac {
         wide: bool,
         hud: f32,
         shot_wanted: bool,
+        /// M: the frame's models listed and each drawn alone.
+        each_wanted: bool,
+        /// `LIST=from-to`: the models drawn, printed when they change.
+        listed: String,
         next: Instant,
         frame_no: u64,
         /// Frames and time since the title line last changed.
@@ -182,8 +191,21 @@ mod mac {
             // SAFETY: before any other thread starts.
             unsafe { std::env::set_var("PINEY_HOME", "/tmp/dothack-piney") };
         }
+        // A later volume's port data is made with Infection's disc beside
+        // it (piney-build's `infection_beside`): `INFECTION=path`, or
+        // `infection.iso` in the same folder.
+        let infection = std::env::var_os("INFECTION")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| disc.with_file_name("infection.iso"));
+        if infection.is_file() {
+            piney_build::use_disc(piney_data::volume::Volume::Inf, &infection);
+        }
         println!("vita_view: making the port data for {} if missing", disc.display());
         piney_build::image_data(&disc).unwrap_or_else(|e| panic!("port data: {e}"));
+        // The tables read from the disc's port data, as vita-step reads them.
+        let volume = Iso::open(&disc).and_then(|mut i| i.volume()).unwrap_or_else(|e| panic!("{}: {e}", disc.display()));
+        println!("vita_view: {volume}");
+        piney_data::store::use_disc(volume, disc.clone());
         // As vita-step sets them (its `skip_undrawn`): draw-only work the
         // Vita's GL path draws itself, or not at all.
         piney_desktop::SHADOWS_DRAWN.store(false, Relaxed);
@@ -241,6 +263,7 @@ mod mac {
                             println!("vita_view: widescreen {}", if g.wide { "on" } else { "off (4:3)" });
                         }
                         PhysicalKey::Code(KeyCode::KeyP) if pressed && !event.repeat => g.shot_wanted = true,
+                        PhysicalKey::Code(KeyCode::KeyM) if pressed && !event.repeat => g.each_wanted = true,
                         _ => g.keyboard.key(event.physical_key, piney_controls::keyboard::keycap(&event), pressed),
                     }
                 }
@@ -330,7 +353,7 @@ mod mac {
             let hud = 256.0 * (wide_view().wide_scale().recip() - 1.0);
             println!(
                 "vita_view: keys - arrows D-pad, Enter cross, X circle, A square, S triangle, Q/W L1/R1, 1/2 L2/R2, \
-                 Tab START, Backspace SELECT, IJKL right stick; Z widescreen on/off, P screenshot, Esc quit"
+                 Tab START, Backspace SELECT, IJKL right stick; Z widescreen on/off, P screenshot, M each model alone, Esc quit"
             );
             Game {
                 disc: disc.to_path_buf(),
@@ -350,6 +373,8 @@ mod mac {
                 wide,
                 hud,
                 shot_wanted: false,
+                each_wanted: false,
+                listed: String::new(),
                 next: Instant::now(),
                 frame_no: 0,
                 window_frames: 0,
@@ -359,7 +384,17 @@ mod mac {
 
         /// A game frame stepped and drawn into the Vita's screen; its rate.
         fn frame(&mut self) -> u32 {
-            let raw = piney_controls::read(&self.keyboard, Some(&mut self.pads), None, &self.tuning, None);
+            let mut raw = piney_controls::read(&self.keyboard, Some(&mut self.pads), None, &self.tuning, None);
+            // PRESS=N:button,...: that button held for frames N to N + 5
+            // (piney-controls' names: start, cross, up, ...).
+            if let Ok(p) = std::env::var("PRESS") {
+                for (at, name) in p.split(',').filter_map(|x| x.split_once(':')) {
+                    let Ok(at) = at.trim().parse::<u64>() else { continue };
+                    if (at..at + 6).contains(&self.frame_no) {
+                        raw.buttons = raw.buttons | piney_controls::button(name.trim()).unwrap_or_default();
+                    }
+                }
+            }
             self.pad.read(&raw);
             let hud = if self.wide && self.session.in_area() { self.hud } else { 0.0 };
             piney_desktop::HUD_WIDE.store(f32::to_bits(hud), Relaxed);
@@ -387,7 +422,33 @@ mod mac {
             }
             if self.shot_wanted {
                 self.shot_wanted = false;
-                self.shot();
+                self.shot("");
+            }
+            if let Some((a, b)) = std::env::var("LIST").ok().and_then(|r| {
+                let (a, b) = r.split_once('-')?;
+                Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))
+            }) && (a..=b).contains(&self.frame_no)
+            {
+                let mut now = String::new();
+                for c in &frame.cmds {
+                    match c {
+                        piney_draw::Cmd::Model(m) => now += &format!(" {}:{}", m.file, m.model),
+                        piney_draw::Cmd::Prim(p) => now += &format!(" prim{:?}", p.kind),
+                        piney_draw::Cmd::Shadow(_) => now += " shadow",
+                    }
+                }
+                if now != self.listed {
+                    println!("vita_view: list {} |{now}", self.frame_no);
+                    self.listed = now;
+                }
+            }
+            let at = std::env::var("EACH").ok();
+            if at.is_some_and(|a| a.split(',').any(|n| n.trim().parse::<u64>().ok() == Some(self.frame_no + 1))) {
+                self.each_wanted = true;
+            }
+            if self.each_wanted && movie::planes(&frame).is_none() {
+                self.each_wanted = false;
+                self.each_model(&frame, in_scene, menus);
             }
             self.frame_no += 1;
             self.window_frames += 1;
@@ -457,7 +518,54 @@ mod mac {
         }
 
         /// The Vita's screen as a PNG in the card's folder.
-        fn shot(&self) {
+        /// Each model of `frame` drawn alone, as this frame draws (wide
+        /// fits and all), `shots/<disc>-<frame>-<file>-<model>.png`, and
+        /// listed: for telling a scene's background from its foreground
+        /// (`piney_desktop::WIDE_FITS`).
+        fn each_model(&mut self, frame: &piney_draw::Frame, in_scene: bool, menus: bool) {
+            let mut ids: Vec<(String, u32)> = frame
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    piney_draw::Cmd::Model(m) => Some((m.file.clone(), m.model)),
+                    _ => None,
+                })
+                .collect();
+            ids.sort();
+            ids.dedup();
+            println!("vita_view: frame {}: {} models: {}", self.frame_no, ids.len(),
+                ids.iter().map(|(f, m)| format!("{f} {m}")).collect::<Vec<_>>().join(", "));
+            // And the 2D prims, in order: kind, count, extent, colour, texture, blend.
+            for (i, c) in frame.cmds.iter().enumerate() {
+                if let piney_draw::Cmd::Prim(p) = c {
+                    let (x0, x1) = p.verts.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v.x), a.1.max(v.x)));
+                    let (y0, y1) = p.verts.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v.y), a.1.max(v.y)));
+                    println!(
+                        "vita_view:   {i:3} prim {:?} n{} x {x0:.0}-{x1:.0} y {y0:.0}-{y1:.0} rgba {:?} tex {:?} blend {:?}",
+                        p.kind,
+                        p.verts.len(),
+                        p.verts.first().map(|v| v.rgba.0),
+                        p.state.texture.as_ref().map(|t| format!("{:?}", t.tex).chars().take(60).collect::<String>()),
+                        p.state.blend
+                    );
+                } else if let piney_draw::Cmd::Model(m) = c {
+                    println!("vita_view:   {i:3} model {} {}", m.file, m.model);
+                }
+            }
+            let v = if self.wide && (in_scene || menus) { wide_view() } else { view() };
+            for (file, id) in ids {
+                let mut f = frame.clone();
+                f.cmds.retain(|c| matches!(c, piney_draw::Cmd::Model(m) if m.model == id && m.file == file));
+                let b = soft::batch::batch_with(&f, &mut self.assets, self.gpu_models);
+                self.gl.draw(&b, v);
+                self.shot(&format!("-{file}-{id}"));
+            }
+            // The frame itself again, for the window.
+            let b = soft::batch::batch_with(frame, &mut self.assets, self.gpu_models);
+            self.gl.draw(&b, v);
+        }
+
+        fn shot(&self, tag: &str) {
             let rows = self.gl.read(gl_draw::Viewport { x: 0, y: 0, w: W, h: H, wide: None });
             let row = W as usize * 4;
             let mut img: Vec<u8> = rows.chunks_exact(row).rev().flatten().copied().collect();
@@ -466,9 +574,10 @@ mod mac {
             }
             let dir = self.card.parent().unwrap_or(&self.card).join("shots");
             let _ = std::fs::create_dir_all(&dir);
-            let path = dir.join(format!("{}-{:06}.png", self.disc.file_stem().and_then(|s| s.to_str()).unwrap_or("shot"), self.frame_no));
+            let path = dir.join(format!("{}-{:06}{tag}.png", self.disc.file_stem().and_then(|s| s.to_str()).unwrap_or("shot"), self.frame_no));
             match std::fs::write(&path, soft::png(W as u32, H as u32, &img)) {
-                Ok(()) => println!("vita_view: screenshot {}", path.display()),
+                Ok(()) if tag.is_empty() => println!("vita_view: screenshot {}", path.display()),
+                Ok(()) => {}
                 Err(e) => println!("vita_view: screenshot {}: {e}", path.display()),
             }
         }
