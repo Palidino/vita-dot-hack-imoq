@@ -250,6 +250,13 @@ cloned beside the repo (gitignored).
   Checked on the console with the Switch port: a conflict chosen on the
   Switch, downloaded on the Vita, saved there, picked up on the Switch.
   `docs/cross-saves.md` is the porting guide.
+- Boot failures (2026-12-21) show the reason in the system message dialog
+  (`dialog::fatal`, via `present::failed(msg)`; OK quits) instead of the
+  red screen: no disc image (names any other `.iso` in the folder),
+  port data not made, the game's thread stopped. SceMsgDialog refuses a
+  message of ~270 bytes ("Parameter Error : 9", the dialog ends at once):
+  `fatal` cuts to 240 and falls back to the first paragraph. vita-agent's
+  injected CROSS highlights the dialog's OK but did not press it.
 
 ## Next
 

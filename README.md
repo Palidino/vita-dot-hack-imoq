@@ -69,6 +69,8 @@ work but has not been tried.
 The first start takes longer: the game makes the data it needs from your
 disc image (its event scripts and tables, in `ux0:data/dothack/piney/`).
 Saves go in `ux0:data/dothack/card/`.
+If the disc image is missing, misnamed or can't be read, the game says so
+on screen (and names any other `.iso` it finds in the folder).
 
 ## Controls
 

@@ -35,6 +35,8 @@ mod small_alloc;
 mod sound;
 #[cfg(target_os = "vita")]
 mod cloud;
+#[cfg(target_os = "vita")]
+mod dialog;
 
 /// Small blocks off newlib's locked malloc ([`small_alloc`]).
 #[cfg(target_os = "vita")]
@@ -389,6 +391,32 @@ fn shot(gpu: &gl_draw::Renderer, frame: u64) {
     }
 }
 
+/// What the screen says when [`DISC`] can't be opened (`err`, the
+/// reason): where the image goes, and any other `.iso` beside it that may
+/// be the one, misnamed.
+fn no_disc(err: &str) -> String {
+    if Path::new(DISC).exists() {
+        return format!("The disc image could not be read:\n{DISC}\n{err}");
+    }
+    let dir = Path::new(DISC).parent().unwrap_or(Path::new("ux0:"));
+    let mut others: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.to_ascii_lowercase().ends_with(".iso"))
+        .collect();
+    others.sort();
+    let mut msg = format!(
+        "No disc image at\n{DISC}\n\nCopy your .hack//Infection disc (SLUS-20267) there as an .iso, then start \
+         the game again."
+    );
+    if let Some(first) = others.first() {
+        msg += &format!("\n\nFound {first}: rename it to infection.iso.");
+    }
+    msg
+}
+
 fn main() {
     // SAFETY: before any other thread starts.
     unsafe { std::env::set_var("PINEY_HOME", PINEY_HOME) };
@@ -409,6 +437,9 @@ fn main() {
     let _ = piney_mpeg::decoder::SLICE_HELPERS.set(&[sound::slice_helper]);
     present::init();
     present::splash();
+    if let Err(e) = std::fs::File::open(DISC) {
+        present::failed(&no_disc(&e.to_string()));
+    }
     // The disc's port data (its event scripts and tables), made from the
     // disc once, at the first boot, behind the splash: nothing taken from
     // the game ships with the app.
@@ -424,10 +455,10 @@ fn main() {
     match made {
         Ok(true) => println!("vita-step: port data made in {:.1} s", t.elapsed().as_secs_f64()),
         Ok(false) => {}
-        Err(e) => {
-            eprintln!("vita-step: port data: {e}");
-            present::failed();
-        }
+        Err(e) => present::failed(&format!(
+            "The game's data could not be made from the disc image:\n{e}\n\nIt has to be a whole copy of \
+             .hack//Infection (SLUS-20267), and the memory card needs room."
+        )),
     }
     // Cross saves: the link offer or the sync with the GitHub gist, before
     // the game reads the card; then each save uploaded as the game makes
@@ -506,8 +537,7 @@ fn main() {
             }
         };
         let Some(game::Stepped { frame, step, in_scene, menus, frame_rate, overlay, title: t }) = next else {
-            eprintln!("vita-step: the game's thread stopped");
-            present::failed();
+            present::failed("The game stopped unexpectedly.");
         };
         let t0 = std::time::Instant::now();
         let t1 = t0;
