@@ -82,8 +82,14 @@ Apps.
 1. Depend on `piney-cloud`. It uses `ureq` with rustls, `ring`'s crypto and
    webpki-roots' root certificates, so it needs no OpenSSL and no system
    certificate store.
-   - **ring on the Switch:** ring's build already lists `horizon` with the
-     ARM assembly, so nothing extra should be needed.
+   - **ring on the Switch:** ring lists `horizon` only for 32-bit ARM
+     (the 3DS), so its AArch64 assembly is left out and the link fails.
+     switch-dothack's `port/switch/build.sh` builds a copy of the
+     registry's ring with `horizon` added to its Linux-ABI list (AArch64's
+     ABI is the same), by `--config patch.crates-io.ring.path=...`, as the
+     Vita does. getrandom 0.2 (ring's random bytes) also lists horizon only
+     for the 3DS, so switch-step registers libnx's `randomGet` with
+     `register_custom_getrandom!`.
    - **ring on Android:** Android is on ring's Linux ABI list, so nothing
      extra is needed.
    - **ring on the Vita:** ring doesn't list the Vita, so
