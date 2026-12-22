@@ -97,8 +97,10 @@ const WIDE_FITS: &[(&str, &[u32], WideFit)] = &[
     // (484) or the menu's pieces.
     ("title2_st1", &[15, 19, 23, 27, 29, 31, 33, 456, 468, 481], WideFit::Stretch),
     // Its menu: the same background (233 241 237 245 247 249, the plane
-    // 609) and the black torn edges over it (584 587 590 593).
-    ("title2", &[233, 237, 241, 245, 247, 249, 584, 587, 590, 593, 609], WideFit::Stretch),
+    // 609), the static that passes over it now and then (251), the black
+    // torn edges over it (584 587 590 593) and the black box that fades in
+    // over it all when a choice is made (596).
+    ("title2", &[233, 237, 241, 245, 247, 249, 251, 584, 587, 590, 593, 596, 609], WideFit::Stretch),
     // The desktop's wallpapers (Accessory picks one; the dark left column
     // and bottom strip are in the picture), and the desktop's top bar, left
     // panel and taskbar (not its labels, start button or ALTIMIT wheel,
