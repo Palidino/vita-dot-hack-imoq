@@ -1,6 +1,7 @@
-# vita-dothack
+# .hack//IMOQ (repo folder vita-dothack)
 
-Porting .hack//Infection (PS2, SLUS-20267) to the PS Vita. The game logic is
+Porting the four .hack games (PS2: Infection SLUS-20267, Mutation 20562,
+Outbreak 20563, Quarantine 20564) to the PS Vita; Infection first. The game logic is
 piney_apples (`piney_apples/`, a Rust reimplementation that plays the disc);
 the Vita runner is its crate `crates/vita-step`. README.md is the public
 overview; docs/development.md the toolchain, console testing and probes.
@@ -93,7 +94,7 @@ cloned beside the repo (gitignored).
 
 ## Build and deploy
 
-- `sh port/vita-step/build.sh [--probe]` -> `port/vita-step/build/infection-step.vpk`
+- `sh port/vita-step/build.sh [--probe]` -> `port/vita-step/build/dothack-imoq.vpk`
   (nothing of the game's in it). `--probe` first runs `new_game_probe` on
   the Mac (New Game into name entry, PNGs).
 - On the card, `ux0:data/dothack/`: `infection.iso` (the whole disc, the

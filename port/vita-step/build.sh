@@ -1,13 +1,14 @@
 #!/bin/sh
-# Build .hack//Infection for the Vita: vita-step (piney_apples's crates/vita-step,
-# the game's Session drawn by vitaGL) as port/vita-step/build/infection-step.vpk.
+# Build .hack//IMOQ (Infection, Mutation, Outbreak, Quarantine) for the Vita:
+# vita-step (piney_apples's crates/vita-step, the game's Session drawn by
+# vitaGL) as port/vita-step/build/dothack-imoq.vpk.
 #
 #   sh port/vita-step/build.sh            build the VPK
 #   sh port/vita-step/build.sh --probe    also run the PC check first (needs
 #                                         disc/infection.iso)
 #
-# The VPK holds nothing of the game's: copy your disc image to
-# ux0:data/dothack/infection.iso; the first boot makes its port data.
+# The VPK holds nothing of the games': copy your disc images (any .iso
+# names) to ux0:data/dothack/; a game's first start makes its port data.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -61,14 +62,14 @@ python3 "$here/use-ur0-shacc.py" "$elf"
 vita-elf-create "$elf" "$out/vita-step.velf"
 vita-make-fself -c "$out/vita-step.velf" "$out/eboot.bin"
 vita-mksfoex -s APP_VER="$version" -s VERSION="$version" -s TITLE_ID=DHACK0003 -d PARENTAL_LEVEL=1 \
-    Infection "$out/param.sfo"
+    ".hack//IMOQ" "$out/param.sfo"
 # The splash vita-step shows from vitaGL's start until the game's first
 # frame: sce_sys/pic0.png as raw 960 x 544 RGB (app0:splash.rgb).
 ffmpeg -v error -y -i "$here/sce_sys/pic0.png" -f rawvideo -pix_fmt rgb24 "$out/splash.rgb"
 # The LiveArea: sce_sys holds 8-bit indexed PNGs (the Vita's format), made
 # from art/ (the originals).
 sce="$here/sce_sys"
-rm -f "$out/infection-step.vpk"
+rm -f "$out/dothack-imoq.vpk"
 vita-pack-vpk -s "$out/param.sfo" -b "$out/eboot.bin" \
     -a "$sce/icon0.png=sce_sys/icon0.png" \
     -a "$sce/pic0.png=sce_sys/pic0.png" \
@@ -76,9 +77,9 @@ vita-pack-vpk -s "$out/param.sfo" -b "$out/eboot.bin" \
     -a "$sce/livearea/contents/startup.png=sce_sys/livearea/contents/startup.png" \
     -a "$sce/livearea/contents/template.xml=sce_sys/livearea/contents/template.xml" \
     -a "$out/splash.rgb=splash.rgb" \
-    "$out/infection-step.vpk"
+    "$out/dothack-imoq.vpk"
 
-ls -l "$out/infection-step.vpk"
-echo "On the Vita: install $out/infection-step.vpk, and copy"
-echo "  $disc to ux0:data/dothack/infection.iso (once)."
-echo "The first boot makes the disc's port data in ux0:data/dothack/piney."
+ls -l "$out/dothack-imoq.vpk"
+echo "On the Vita: install $out/dothack-imoq.vpk, and copy"
+echo "  your disc images to ux0:data/dothack/ (once; Infection's is needed)."
+echo "A game's first start makes its port data in ux0:data/dothack/piney."

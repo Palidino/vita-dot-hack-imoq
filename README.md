@@ -1,14 +1,16 @@
-# vita-dothack
+# .hack//IMOQ for the PS Vita
 
-A native PlayStation Vita port of **.hack//Infection** (PS2, 2002), played
-from your own copy of the game.
+A native PlayStation Vita port of the four .hack games (PS2, 2002-2003):
+**.hack//Infection**, **Mutation**, **Outbreak** and **Quarantine**, played
+from your own copies of the games. Infection is the furthest along; the
+other three are in early testing.
 
 There is no emulation here. The game runs on
 [piney apples](https://github.com/Toyz/piney_apples), a Rust rewrite of the
-.hack games' engine that plays the original disc. This project builds that
+.hack games' engine that plays the original discs. This project builds that
 engine for the Vita, and draws, plays sound and reads input with the
 Vita's own hardware. No game data ships with it: the game is read from your
-disc image at run time.
+disc images at run time.
 
 ## Status
 
@@ -60,16 +62,16 @@ work but has not been tried.
    sh port/vita-step/build.sh
    ```
 
-   This writes `port/vita-step/build/infection-step.vpk`. It contains
+   This writes `port/vita-step/build/dothack-imoq.vpk`. It contains
    nothing from the game.
 
 ## Installing
 
-1. Install `infection-step.vpk` with VitaShell.
+1. Install `dothack-imoq.vpk` with VitaShell.
 2. Copy your disc images into `ux0:data/dothack/` with VitaShell (over USB
    or FTP). Any names ending in `.iso` work: the game reads which game each
    one is from the disc.
-3. Start **Infection** from the LiveArea. With more than one disc image
+3. Start **.hack//IMOQ** from the LiveArea. With more than one disc image
    there, it asks which game to play, after the cross-save screens.
 
 A game's first start takes longer: it makes the data it needs from your
@@ -116,8 +118,9 @@ To play The World in 4:3 instead of widescreen, create an empty file named
 - The Vita homebrew scene behind HENkaku, Ensō, taiHEN, VitaShell and
   ShaRKF00D
 
-.hack//Infection is © CyberConnect2 and Bandai Namco. This project is not
-affiliated with or endorsed by them, and contains none of the game's data.
+.hack//Infection, Mutation, Outbreak and Quarantine are © CyberConnect2 and
+Bandai Namco. This project is not affiliated with or endorsed by them, and
+contains none of the games' data.
 
 ## License
 

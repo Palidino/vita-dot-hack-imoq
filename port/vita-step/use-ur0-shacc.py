@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Point a linked infection-step ELF at ur0:data/libshacccg.suprx.
+"""Point a linked vita-step ELF at ur0:data/libshacccg.suprx.
 
 This SDK's vitaGL opens ur0:data/external/libshacccg.suprx. The module on
 this console is ur0:data/libshacccg.suprx. That path is shorter, so the
