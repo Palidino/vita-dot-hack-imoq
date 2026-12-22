@@ -64,8 +64,9 @@ work but has not been tried.
 ## Installing
 
 1. Install `infection-step.vpk` with VitaShell.
-2. Copy your disc image to `ux0:data/dothack/infection.iso` with VitaShell
-   (over USB or FTP); Mutation's to `ux0:data/dothack/mutation.iso`.
+2. Copy your disc images into `ux0:data/dothack/` with VitaShell (over USB
+   or FTP). Any names ending in `.iso` work: the game reads which game each
+   one is from the disc.
 3. Start **Infection** from the LiveArea. With more than one disc image
    there, it asks which game to play, after the cross-save screens.
 
@@ -73,8 +74,8 @@ A game's first start takes longer: it makes the data it needs from your
 disc image (its event scripts and tables, in `ux0:data/dothack/piney/`),
 under a minute.
 Saves go in `ux0:data/dothack/card/`.
-If the disc image is missing, misnamed or can't be read, the game says so
-on screen (and names any other `.iso` it finds in the folder).
+If no disc image is found, or Infection's is missing for a later game, the
+game says so on screen.
 
 ## Controls
 
