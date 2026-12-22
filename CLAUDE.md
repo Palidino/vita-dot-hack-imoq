@@ -87,6 +87,9 @@ cloned beside the repo (gitignored).
   the Vita (49-56 fps; Infection's 26-29): to look at. Title, menu fade
   and static are wide (`WIDE_FITS` `title2_st1`, `title2`); the desktop
   shares Infection's `xddesk01` fits; stream 23's recap is a 4:3 picture.
+  Disc images can have any `.iso` name (`main.rs` `images` tells the game
+  from the disc); the port data folder is `data/<game>-<size>` (`home::
+  image_data`), a folder named for the file still used where there.
 
 ## Build and deploy
 
