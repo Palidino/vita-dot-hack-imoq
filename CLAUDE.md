@@ -65,6 +65,26 @@ cloned beside the repo (gitignored).
   step state unchanged on the Mac. `__sce_headroom` (.cargo/config.toml)
   keeps vita-elf-create from failing when the code ends near a 64 KB line.
 
+- Mutation on the Vita (2026-12-21): a game picker after the cloud
+  screens (`main.rs` `pick_disc`: the `GAMES` images beside `infection.iso`;
+  one there starts at once; the last pick in `ux0:data/dothack/game.txt`,
+  which the test modes play). `piney_data::store` reads a later volume's
+  tables from its disc on the Vita (only Infection's are built in). The
+  first start's port data shows "Preparing .hack//X" (`dialog::working`).
+  Saved locations (`piney-gen/src/saved.rs`, `saved/<module>.txt`, built
+  in): the carried symbols (names as Infection symbol indices), carry
+  rows, each table entry's address and the statics' scene members, keyed by
+  both executables and DATA.BIN's size; other discs search as before.
+  `cargo run --release -p piney-build --example save_locations DISC`
+  records one (needs that disc and Infection's): Outbreak and Quarantine
+  have none yet. Also exact speedups (flat rows in `xfer::matching_blocks`,
+  a key index in `locate::by_code_window`). Port data byte-identical
+  (shasum of all 31 files); Mutation's on the Vita 8+ min -> 47.6 s (Mac
+  17 -> 0.46 s). Mutation's opening movie decodes 36-41 ms a picture on
+  the Vita (49-56 fps; Infection's 26-29): to look at. Title, menu fade
+  and static are wide (`WIDE_FITS` `title2_st1`, `title2`); the desktop
+  shares Infection's `xddesk01` fits; stream 23's recap is a 4:3 picture.
+
 ## Build and deploy
 
 - `sh port/vita-step/build.sh [--probe]` -> `port/vita-step/build/infection-step.vpk`

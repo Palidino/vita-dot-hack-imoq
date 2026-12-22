@@ -119,6 +119,12 @@ pub fn dialog_frame() {
     draw_splash(true);
 }
 
+/// The splash again, with no dialog over it (the last dialog's picture
+/// would stay up while the port data is made).
+pub fn splash_again() {
+    draw_splash(false);
+}
+
 /// The splash's texture let go of: the game draws from here on.
 pub fn splash_done() {
     let tex = SPLASH_TEXTURE.swap(0, std::sync::atomic::Ordering::Relaxed);

@@ -50,6 +50,75 @@ const DISC: &str = if cfg!(target_os = "vita") {
     "/Users/palidino/Home/vita-dothack/disc/infection.iso"
 };
 
+/// The four volumes' disc images, beside [`DISC`], and their names.
+const GAMES: [(&str, &str); 4] =
+    [("infection.iso", "Infection"), ("mutation.iso", "Mutation"), ("outbreak.iso", "Outbreak"), ("quarantine.iso", "Quarantine")];
+
+/// The last game picked (its image's file name), the one the test modes
+/// play.
+const LAST_GAME: &str = if cfg!(target_os = "vita") { "ux0:data/dothack/game.txt" } else { "/tmp/dothack-game.txt" };
+
+/// The disc played, once [`pick_disc`] has chosen it.
+static CHOSEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The disc played: the one picked, else [`DISC`].
+fn disc() -> &'static str {
+    CHOSEN.get().map_or(DISC, String::as_str)
+}
+
+/// The game to play, from the images beside [`DISC`]: the only one there,
+/// else the player's choice (the test modes: the last one played). None
+/// there: Infection's, for the missing-disc message.
+fn pick_disc(ask: bool) {
+    let path = |file: &str| Path::new(DISC).with_file_name(file).to_string_lossy().into_owned();
+    let there: Vec<(&str, &str)> = GAMES.into_iter().filter(|(file, _)| Path::new(&path(file)).is_file()).collect();
+    let last = std::fs::read_to_string(LAST_GAME).ok().map(|t| t.trim().to_string());
+    let file = match there.as_slice() {
+        [] => GAMES[0].0,
+        [(file, _)] => file,
+        _ if !ask => last.as_deref().and_then(|l| there.iter().find(|(f, _)| *f == l)).map_or(there[0].0, |g| g.0),
+        _ => choose_game(&there, last.as_deref()),
+    };
+    if ask && there.len() > 1 {
+        let _ = std::fs::write(LAST_GAME, file);
+    }
+    let _ = CHOSEN.set(path(file));
+}
+
+/// The game picked in the message dialog: up to three at once (with two,
+/// the third button quits), four over two pages.
+#[cfg(target_os = "vita")]
+fn choose_game<'a>(there: &[(&'a str, &str)], last: Option<&str>) -> &'a str {
+    let name = |file: &str| GAMES.iter().find(|(f, _)| *f == file).map_or("?", |g| g.1);
+    let msg = |rest: &str| match last {
+        Some(l) => format!("Which game?\n\nLast played: .hack//{}{rest}", name(l)),
+        None => format!("Which game?{rest}"),
+    };
+    let mut page = 0;
+    loop {
+        let (games, third) = match there.len() {
+            2 => (there, "Quit"),
+            3 => (there, ""),
+            _ if page == 0 => (&there[..2], "More..."),
+            _ => (&there[2..], "Back"),
+        };
+        let label = |i: usize| games.get(i).map_or(third, |g| g.1);
+        match dialog::choose(&msg(""), [label(0), label(1), label(2)]) {
+            n @ (1 | 2) => return games[n as usize - 1].0,
+            3 if games.len() == 3 => return games[2].0,
+            3 if third == "Quit" => present::quit(),
+            3 => page = 1 - page,
+            // Closed with no button: ask again.
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(target_os = "vita"))]
+fn choose_game<'a>(there: &[(&'a str, &str)], last: Option<&str>) -> &'a str {
+    last.and_then(|l| there.iter().find(|(f, _)| *f == l)).map_or(there[0].0, |g| g.0)
+}
+
 /// The port's folder (`PINEY_HOME`): the disc's port data, made once from
 /// the disc by piney-build (its event scripts, `PINEY/EVENTS.EVS`), is in
 /// `data/infection-9ae30000/` under it, as the desktop launcher keeps it.
@@ -395,10 +464,11 @@ fn shot(gpu: &gl_draw::Renderer, frame: u64) {
 /// reason): where the image goes, and any other `.iso` beside it that may
 /// be the one, misnamed.
 fn no_disc(err: &str) -> String {
-    if Path::new(DISC).exists() {
-        return format!("The disc image could not be read:\n{DISC}\n{err}");
+    let disc = disc();
+    if Path::new(disc).exists() {
+        return format!("The disc image could not be read:\n{disc}\n{err}");
     }
-    let dir = Path::new(DISC).parent().unwrap_or(Path::new("ux0:"));
+    let dir = Path::new(disc).parent().unwrap_or(Path::new("ux0:"));
     let mut others: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -408,11 +478,12 @@ fn no_disc(err: &str) -> String {
         .collect();
     others.sort();
     let mut msg = format!(
-        "No disc image at\n{DISC}\n\nCopy your .hack//Infection disc (SLUS-20267) there as an .iso, then start \
-         the game again."
+        "No disc image in\n{}/\n\nCopy your .hack//Infection disc there as infection.iso (Mutation's as \
+         mutation.iso), then start the game again.",
+        dir.display()
     );
     if let Some(first) = others.first() {
-        msg += &format!("\n\nFound {first}: rename it to infection.iso.");
+        msg += &format!("\n\nFound {first}: rename it.");
     }
     msg
 }
@@ -437,8 +508,36 @@ fn main() {
     let _ = piney_mpeg::decoder::SLICE_HELPERS.set(&[sound::slice_helper]);
     present::init();
     present::splash();
-    if let Err(e) = std::fs::File::open(DISC) {
+    // Cross saves: the link offer or the sync with the GitHub gist, before
+    // the game reads the card; then each save uploaded as the game makes
+    // it. Not in the test modes, which start without the player's card.
+    let test_mode = Path::new(STORY).exists() || Path::new(BENCH).exists();
+    #[cfg(target_os = "vita")]
+    if !test_mode {
+        cloud::at_boot();
+        cloud::uploads();
+    }
+    // Which game, when the card holds more than one disc.
+    pick_disc(!test_mode);
+    present::splash_again();
+    if let Err(e) = std::fs::File::open(disc()) {
         present::failed(&no_disc(&e.to_string()));
+    }
+    // A later volume's port data is made with Infection's disc
+    // (piney-build's `infection_beside`), and its tables are read from its
+    // own disc.
+    if disc() != DISC {
+        if !Path::new(DISC).is_file() {
+            present::failed(&format!(
+                "The later games' data is made with .hack//Infection's disc too: copy it to\n{DISC}\nthen start \
+                 the game again."
+            ));
+        }
+        piney_build::use_disc(piney_data::volume::Volume::Inf, Path::new(DISC));
+    }
+    if let Ok(volume) = piney_data::iso::Iso::open(Path::new(disc())).and_then(|mut i| i.volume()) {
+        println!("vita-step: {volume} from {}", disc());
+        piney_data::store::use_disc(volume, PathBuf::from(disc()));
     }
     // The disc's port data (its event scripts and tables), made from the
     // disc once, at the first boot, behind the splash: nothing taken from
@@ -446,28 +545,44 @@ fn main() {
     // On a thread of its own: the generator's caches (its programs and
     // the executable's DWARF, ~70 MB) are the thread's, and go with it.
     let t = std::time::Instant::now();
-    let made = std::thread::Builder::new()
-        .name("port-data".into())
-        .stack_size(4 << 20)
-        .spawn(|| piney_build::image_data(Path::new(DISC)))
-        .map_err(|e| e.to_string())
-        .and_then(|h| h.join().unwrap_or_else(|_| Err("the port data's thread panicked".into())));
+    let make = || {
+        std::thread::Builder::new()
+            .name("port-data".into())
+            .stack_size(4 << 20)
+            .spawn(|| piney_build::image_data(Path::new(disc())))
+            .map_err(|e| e.to_string())
+            .and_then(|h| h.join().unwrap_or_else(|_| Err("the port data's thread panicked".into())))
+    };
+    // When it is missing, a message over the splash while it is made (a
+    // later volume's takes minutes on the Vita).
+    let missing = piney_data::home::image_data(Path::new(disc())).is_some_and(|d| !d.join("EVENTS.EVS").is_file());
+    #[cfg(target_os = "vita")]
+    let made = if missing {
+        let name = GAMES.iter().find(|(f, _)| disc().ends_with(f)).map_or("the game", |g| g.1);
+        dialog::working(
+            &format!(
+                "Preparing .hack//{name} from its disc.\n\nThis is done once, at its first start, and can take \
+                 several minutes."
+            ),
+            make,
+        )
+    } else {
+        make()
+    };
+    #[cfg(not(target_os = "vita"))]
+    let made = {
+        let _ = missing;
+        make()
+    };
     match made {
         Ok(true) => println!("vita-step: port data made in {:.1} s", t.elapsed().as_secs_f64()),
         Ok(false) => {}
         Err(e) => present::failed(&format!(
-            "The game's data could not be made from the disc image:\n{e}\n\nIt has to be a whole copy of \
-             .hack//Infection (SLUS-20267), and the memory card needs room."
+            "The game's data could not be made from the disc image:\n{e}\n\nIt has to be a whole copy of the \
+             game's disc, and the memory card needs room."
         )),
     }
-    // Cross saves: the link offer or the sync with the GitHub gist, before
-    // the game reads the card; then each save uploaded as the game makes
-    // it. Not in the test modes, which start without the player's card.
-    #[cfg(target_os = "vita")]
-    if !Path::new(STORY).exists() && !Path::new(BENCH).exists() {
-        cloud::at_boot();
-        cloud::uploads();
-    }
+    present::splash_done();
     // The game on a thread of its own on the third core: it steps the
     // next frame while this thread batches and draws the one before.
     let view = present::view();
@@ -477,7 +592,7 @@ fn main() {
     // pixels.
     let hud = if wide { 256.0 * (present::wide_view().wide_scale().recip() - 1.0) } else { 0.0 };
     let pad_now = Arc::new(std::sync::Mutex::new(present::poll()));
-    let (archive, frames) = game::start(DISC, pad_now.clone(), hud);
+    let (archive, frames) = game::start(disc(), pad_now.clone(), hud);
     let mut assets = Assets::new(archive);
     let mut gpu = gl_draw::Renderer::default();
     let mut movie_gl = movie::MovieGl::default();

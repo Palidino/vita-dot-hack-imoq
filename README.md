@@ -37,7 +37,9 @@ Not done yet:
   extracts it on the console.
 - A disc image (`.iso`) of the North American **.hack//Infection**
   (SLUS-20267), dumped from a disc you own. It is about 2.6 GB.
-- About 2.7 GB free on the memory card
+- Optionally, **.hack//Mutation** (SLUS-20562, about 3.7 GB), which is in
+  early testing. It needs Infection's disc image beside it.
+- About 2.7 GB free on the memory card (6.5 GB with Mutation)
 
 ## Building
 
@@ -63,11 +65,13 @@ work but has not been tried.
 
 1. Install `infection-step.vpk` with VitaShell.
 2. Copy your disc image to `ux0:data/dothack/infection.iso` with VitaShell
-   (over USB or FTP).
-3. Start **Infection** from the LiveArea.
+   (over USB or FTP); Mutation's to `ux0:data/dothack/mutation.iso`.
+3. Start **Infection** from the LiveArea. With more than one disc image
+   there, it asks which game to play, after the cross-save screens.
 
-The first start takes longer: the game makes the data it needs from your
-disc image (its event scripts and tables, in `ux0:data/dothack/piney/`).
+A game's first start takes longer: it makes the data it needs from your
+disc image (its event scripts and tables, in `ux0:data/dothack/piney/`),
+under a minute.
 Saves go in `ux0:data/dothack/card/`.
 If the disc image is missing, misnamed or can't be read, the game says so
 on screen (and names any other `.iso` it finds in the folder).

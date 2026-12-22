@@ -53,7 +53,6 @@ pub fn at_boot() {
         Some(l) if select => menu(&c, &l.login),
         Some(_) => sync(&c),
     }
-    present::splash_done();
 }
 
 const ABOUT: &str = "Cross saves keep your memory card in a secret gist on your GitHub account, so your game goes \
