@@ -37,9 +37,11 @@ Not done yet:
   extracts it on the console.
 - A disc image (`.iso`) of the North American **.hack//Infection**
   (SLUS-20267), dumped from a disc you own. It is about 2.6 GB.
-- Optionally, **.hack//Mutation** (SLUS-20562, about 3.7 GB), which is in
-  early testing. It needs Infection's disc image beside it.
-- About 2.7 GB free on the memory card (6.5 GB with Mutation)
+- Optionally, the later parts, which are in early testing: **.hack//Mutation**
+  (SLUS-20562, about 3.7 GB), **.hack//Outbreak** (SLUS-20563, 3.8 GB) and
+  **.hack//Quarantine** (SLUS-20564, 4.5 GB). Each needs Infection's disc
+  image beside it.
+- Free space on the memory card for the images you copy, plus a few MB
 
 ## Building
 

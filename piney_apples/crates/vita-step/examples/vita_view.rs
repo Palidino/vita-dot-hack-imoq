@@ -200,6 +200,20 @@ mod mac {
         if infection.is_file() {
             piney_build::use_disc(piney_data::volume::Volume::Inf, &infection);
         }
+        // And every other game's disc beside it (Outbreak's and Quarantine's
+        // searches use Mutation's too), unless NO_OTHERS=1.
+        if std::env::var_os("NO_OTHERS").is_none() {
+            let dir = disc.parent().map(Path::to_path_buf).unwrap_or_default();
+            for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()) {
+                if f != disc
+                    && f.extension().is_some_and(|x| x.eq_ignore_ascii_case("iso"))
+                    && let Ok(v) = Iso::open(&f).and_then(|mut i| i.volume())
+                    && v != piney_data::volume::Volume::Inf
+                {
+                    piney_build::use_disc(v, &f);
+                }
+            }
+        }
         println!("vita_view: making the port data for {} if missing", disc.display());
         piney_build::image_data(&disc).unwrap_or_else(|e| panic!("port data: {e}"));
         // The tables read from the disc's port data, as vita-step reads them.

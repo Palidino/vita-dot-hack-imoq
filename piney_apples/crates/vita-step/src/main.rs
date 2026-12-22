@@ -577,6 +577,13 @@ fn main() {
             ));
         };
         piney_build::use_disc(Volume::Inf, Path::new(infection));
+        // The others found too: a later volume's full search (no saved
+        // locations for this disc) uses the ones before it.
+        for (v, path) in images() {
+            if *v != Volume::Inf && *v != volume {
+                piney_build::use_disc(*v, Path::new(path));
+            }
+        }
     }
     piney_data::store::use_disc(volume, PathBuf::from(disc()));
     // The disc's port data (its event scripts and tables), made from the

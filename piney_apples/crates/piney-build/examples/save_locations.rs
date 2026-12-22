@@ -15,6 +15,17 @@ fn main() -> Result<(), String> {
     let mut iso = Iso::open(&disc).map_err(|e| format!("{}: {e}", disc.display()))?;
     let v = iso.volume().map_err(|e| e.to_string())?;
     piney_build::use_disc(piney_data::volume::Volume::Inf, &infection);
+    // The other games' discs beside it: Outbreak's and Quarantine's
+    // searches use Mutation's too.
+    for f in std::fs::read_dir(disc.parent().unwrap_or(std::path::Path::new("."))).into_iter().flatten().flatten() {
+        let f = f.path();
+        if f.extension().is_some_and(|x| x.eq_ignore_ascii_case("iso"))
+            && let Ok(w) = Iso::open(&f).and_then(|mut i| i.volume())
+            && w != piney_data::volume::Volume::Inf
+        {
+            piney_build::use_disc(w, &f);
+        }
+    }
     piney_build::use_disc(v, &disc);
     piney_build::infection_beside(v)?;
     piney_gen::saved::start_recording();

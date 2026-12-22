@@ -17,14 +17,13 @@ use std::sync::Mutex;
 
 use crate::volume::Vol;
 
-/// The saved files, by volume (`saved/<module>.txt`); empty where none was
-/// made (the volume's disc was not at hand).
+/// The saved files, by volume (`saved/<module>.txt`).
 fn file(v: Vol) -> &'static str {
     match v {
         Vol::Inf => include_str!("../saved/inf.txt"),
         Vol::Mut => include_str!("../saved/mut_.txt"),
-        Vol::Out => "",
-        Vol::Qua => "",
+        Vol::Out => include_str!("../saved/out.txt"),
+        Vol::Qua => include_str!("../saved/qua.txt"),
     }
 }
 

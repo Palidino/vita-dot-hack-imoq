@@ -76,8 +76,11 @@ cloned beside the repo (gitignored).
   rows, each table entry's address and the statics' scene members, keyed by
   both executables and DATA.BIN's size; other discs search as before.
   `cargo run --release -p piney-build --example save_locations DISC`
-  records one (needs that disc and Infection's): Outbreak and Quarantine
-  have none yet. Also exact speedups (flat rows in `xfer::matching_blocks`,
+  records one (needs that disc, Infection's and, for Outbreak and
+  Quarantine, Mutation's: their search uses its placements). All four
+  saved (2026-12-21); with them only Infection's disc is needed beside a
+  later one (vita_view `NO_OTHERS=1` checks it). Mac port data 0.5-0.7 s
+  each, byte-identical to the full search. Also exact speedups (flat rows in `xfer::matching_blocks`,
   a key index in `locate::by_code_window`). Port data byte-identical
   (shasum of all 31 files); Mutation's on the Vita 8+ min -> 47.6 s (Mac
   17 -> 0.46 s). Mutation's opening movie decodes 36-41 ms a picture on
