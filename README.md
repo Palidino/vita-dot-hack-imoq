@@ -108,9 +108,13 @@ exception: it is the lock-on from the start.)
   empty file named `ux0:data/dothack/nolockon`.
 - **Items on the D-pad:** in the Items menu, hold **Select** and press a
   direction to put the highlighted item there (healing drinks, antidotes,
-  scrolls; press it again to take it off). In a field or dungeon, that
-  direction then opens the menu to pick who to use it on. With any item
-  set, the D-pad no longer walks; the left stick still does.
+  scrolls; press it again to take it off). The face buttons work for this
+  too, each standing for the direction in its place: triangle up, circle
+  right, cross down, square left. In a field or dungeon, that
+  direction then opens the menu to pick who to use it on, and the items
+  you have set show in the screen's bottom right, laid out like the
+  D-pad, with how many you carry. With any item set, the D-pad no
+  longer walks; the left stick still does.
 - **Kite's skills on L + a face button:** in the Skills menu, hold
   **Select** and press triangle, circle, cross or square to put the
   highlighted skill there. In a field or dungeon, hold **L** and press

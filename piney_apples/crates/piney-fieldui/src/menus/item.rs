@@ -74,7 +74,10 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
         }
         1 => {
             // SELECT held: the D-Pad shortcuts' (crate::quick; not the
-            // game's), and the list stays where it is.
+            // game's), and the list stays where it is. A direction or the
+            // face button in its place (triangle up, circle right, cross
+            // down, square left) puts the item there, and no face button
+            // does its own work.
             let assigning = m.menu == 5 && x.pad.direct.contains(piney_input::Buttons::SELECT);
             let old_page = m.lists[i].page;
             let pn = i32::from(m.lists[i].page_num);
@@ -87,7 +90,8 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             let list = set_item_list_fit(m, x, 0);
             let it = list.get(m.lists[i].select.max(0) as usize).copied().unwrap_or(Item::NONE);
             let push = x.pad.push.bits();
-            if assigning && let Some(d) = crate::quick::dir_of_bits(push) {
+            let dir = crate::quick::dir_of_bits(push).or_else(|| crate::quick::face_of_bits(push));
+            if assigning && let Some(d) = dir {
                 if crate::quick::takes(it) {
                     crate::quick::assign(d, it);
                     x.se(SE_OK);
@@ -95,14 +99,14 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
                     x.se(crate::ctrl::SE_BUZZ);
                 }
             }
-            if push & 0x10 != 0 && (0..10).contains(&it.cat) {
+            if !assigning && push & 0x10 != 0 && (0..10).contains(&it.cat) {
                 x.se(SE_OK);
                 m.item_num = (i32::from(it.cat) << 16) | i32::from(it.id);
                 m.change_menu_to(64);
                 return Flow::Done;
             }
-            let cancel = x.pushed_cancel();
-            let ok = !cancel && x.pushed_ok();
+            let cancel = !assigning && x.pushed_cancel();
+            let ok = !assigning && !cancel && x.pushed_ok();
             if cancel {
                 x.se(SE_BACK);
                 let prev = m.lists[i].prev;
@@ -458,9 +462,11 @@ fn quick_mark(m: &mut MenuCtrl, it: Item, y: i32) {
 /// The arrows the small font draws for up, right, down and left.
 const QUICK_ARROWS: [u8; 4] = [b'v', b'>', b'v', b'<'];
 
-/// The shortcuts' reminder under the list: "SELECT + D-PAD: SHORTCUT".
+/// The shortcuts' reminder under the list: "SELECT + D-PAD/FACE:
+/// SHORTCUT, D-PAD TO USE" (a face button stands for the direction in its
+/// place), worded as the Skills list's.
 fn quick_hint(m: &mut MenuCtrl) {
-    quick_hint_box(m, 14, &[], b"+ D-PAD: SHORTCUT");
+    quick_hint_box(m, 25, &[], b"+ D-PAD/FACE: SHORTCUT, D-PAD TO USE");
 }
 
 /// A shortcuts' reminder in a frame of its own under a list, `w` cells

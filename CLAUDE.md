@@ -292,7 +292,9 @@ cloned beside the repo (gitignored).
   Vita): R3 lock-on (`talk::LOCK_ON`, `Targeting::lock`; the cursor green
   while locked; held within 300 of Kite, any heading; `nolockon` flag file
   turns it off) and D-Pad item shortcuts (`piney-fieldui/src/quick.rs`:
-  SELECT + direction in Items assigns, a direction in a field or dungeon
+  SELECT + direction in Items assigns (or SELECT + the face button
+  in its place: triangle up, circle right, cross down, square left; for
+  the Switch, whose SELECT is left of its pad), a direction in a field or dungeon
   opens TARGET for it and closes to the field; kept in the card folder's
   `dpad-shortcuts-<vol>.txt`, not synced; with any set the D-Pad no longer
   walks there; `Pad::dpad` tells the D-Pad from the stick's eighths).
@@ -309,7 +311,10 @@ cloned beside the repo (gitignored).
   orders near the left edge and the skills near the right, laid out as
   their buttons, translucent (`quick::disp_l1`, setting slots 6-7,
   draw-only `World::quick_l1`); `l1_popup_shots` / `chat_orders_shots`
-  (ignored tests) take screenshots. Fortune Wire at hand (upstream
+  (ignored tests) take screenshots. The D-Pad's items show at the
+  bottom right in a field or dungeon with the panels up and no menu
+  (`quick::disp_items`, setting slot 5, counts from the bag; hidden while
+  L1 shows the orders). Fortune Wire at hand (upstream
   `d6b87075`, applied as its diff: a merge with `-X subtree` picked the
   old fork point and conflicted everywhere): piney-rules' `fortune_wire`
   rule, off upstream, on in vita-step (`port_rules`, also vita_view);

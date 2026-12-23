@@ -1,7 +1,10 @@
 //! Shortcuts, a port addition (the game has none).
 //!
-//! Items on the D-Pad: in the Items list, SELECT held with a direction puts
-//! the item under the cursor on that direction (again takes it off); in a
+//! Items on the D-Pad: in the Items list, SELECT held with a direction, or
+//! the face button in the direction's place (triangle up, circle right,
+//! cross down, square left: SELECT is on the other side of a Switch's
+//! pad), puts the item under the cursor on that direction (again takes it
+//! off); in a
 //! field or dungeon the direction then opens TARGET (65) for that item
 //! straight from the field. Only items that go to someone
 //! (`check_item_useful` 1: drinks, antidotes, scrolls) are taken.
@@ -343,8 +346,6 @@ const L1_SHADOW: usize = 15;
 /// out as their buttons are (up / triangle on top, then clockwise). A
 /// skill Kite lacks the SP for is grey.
 pub fn disp_l1(m: &mut MenuCtrl, x: &Ctx) {
-    use crate::disp::set_anchor;
-    use crate::spr::Anchor;
     if !x.world.quick_l1 || m.menu_status != 0 {
         return;
     }
@@ -374,49 +375,100 @@ pub fn disp_l1(m: &mut MenuCtrl, x: &Ctx) {
         sides.push((true, skills.map(label)));
     }
     for (right, labels) in sides {
-        let k = L1_SETTINGS[usize::from(right)];
-        // Each label a row of the slot's text, 16 half-width cells of 8.
-        let mut buf = Vec::new();
-        let mut widths = [0.0f32; 4];
-        for (d, l) in labels.iter().enumerate() {
-            let text = l.as_ref().map_or(&[][..], |(t, _)| t.as_slice());
-            let before = buf.len();
-            crate::menus::system::str_cat(&mut buf, text, 16);
-            let row = &buf[before..];
-            let used = row.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
-            widths[d] = (used * 8) as f32;
-        }
-        m.setting_text[k] = buf;
         // Below the minimap (to y ~215), above the party's panels (~340).
-        let (edge, gap, cy) = (16.0, 12.0, 270.0);
-        // The centre: as near the edge as the widest side allows.
-        let cx = if right {
-            (512.0 - edge - gap - widths[1]).min(512.0 - edge - widths[0] / 2.0).min(512.0 - edge - widths[2] / 2.0)
-        } else {
-            (edge + gap + widths[3]).max(edge + widths[0] / 2.0).max(edge + widths[2] / 2.0)
-        };
-        let at = [
-            (cx - widths[0] / 2.0, cy - 30.0),
-            (cx + gap, cy - 8.0),
-            (cx - widths[2] / 2.0, cy + 14.0),
-            (cx - gap - widths[3], cy - 8.0),
-        ];
-        set_anchor(m, Anchor { x: Some(if right { 512.0 } else { 0.0 }), y: None });
-        let s = &mut m.setting[k];
-        crate::spr::set_clm(s, 16, 0, 0, 1);
-        s.set_alpha(L1_ALPHA);
-        for (d, l) in labels.iter().enumerate() {
-            let Some((_, colour)) = l else { continue };
-            // A black copy a pixel down and right first, to read on bright
-            // ground.
-            for (c, off) in [(L1_SHADOW, 1.0), (*colour, 0.0)] {
-                s.set_colour(c);
-                (s.dx, s.dy) = (at[d].0 + off, at[d].1 + off);
-                s.make_packet(d as i32);
-            }
-        }
-        set_anchor(m, Anchor::NONE);
+        diamond(m, L1_SETTINGS[usize::from(right)], right, &labels, 270.0, None, L1_ALPHA);
     }
+}
+
+/// The setting slot (kanji text) the D-Pad's items use.
+const ITEM_SETTING: usize = 5;
+
+/// In a field or dungeon with the party's panels up and no menu, the
+/// items on the D-Pad near the screen's bottom right, laid out as the
+/// directions, each with how many the bag holds (grey at none). Not while
+/// L1 is held: the D-Pad gives the orders then.
+pub fn disp_items(m: &mut MenuCtrl, x: &Ctx) {
+    let items = with(|s| s.slots.items);
+    if items.iter().all(Option::is_none)
+        || x.world.game.area == 0
+        || m.menu_status != 0
+        || m.panel_alpha <= 0
+        || (x.world.quick_l1 && orders_on())
+    {
+        return;
+    }
+    let label = |key: Option<(i16, i16)>| {
+        let (cat, id) = key?;
+        let name = x.texts.items.item_name(i32::from(cat), i32::from(id));
+        let mut text: Vec<u8> = name.into_iter().take_while(|&c| c != 0).collect();
+        let num = find(x, (cat, id)).map_or(0, |(page, row)| {
+            let list = items::item_list(&x.texts.items, x.save, 0, i32::from(page));
+            list.get(row as usize).map_or(0, |it| i32::from(it.num))
+        });
+        text.extend_from_slice(format!(" {num}").as_bytes());
+        Some((text, if num > 0 { 7 } else { 0 }))
+    };
+    let labels = items.map(label);
+    let alpha = L1_ALPHA * m.panel_alpha / 128;
+    // Beside the party's panels, at the frame's bottom.
+    diamond(m, ITEM_SETTING, true, &labels, 392.0, Some(448.0), alpha);
+}
+
+/// Four labels laid out as the D-Pad's directions (up, right, down, left)
+/// about a centre `cy` high, as near the frame's right or left edge as the
+/// widest allows, in setting slot `k`, translucent with a black shadow.
+/// `anchor_y`: the HUD anchor's height (None leaves it at the frame's).
+fn diamond(
+    m: &mut MenuCtrl,
+    k: usize,
+    right: bool,
+    labels: &[Option<(Vec<u8>, usize)>; 4],
+    cy: f32,
+    anchor_y: Option<f32>,
+    alpha: i32,
+) {
+    use crate::disp::set_anchor;
+    use crate::spr::Anchor;
+    // Each label a row of the slot's text, 16 half-width cells of 8.
+    let mut buf = Vec::new();
+    let mut widths = [0.0f32; 4];
+    for (d, l) in labels.iter().enumerate() {
+        let text = l.as_ref().map_or(&[][..], |(t, _)| t.as_slice());
+        let before = buf.len();
+        crate::menus::system::str_cat(&mut buf, text, 16);
+        let row = &buf[before..];
+        let used = row.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
+        widths[d] = (used * 8) as f32;
+    }
+    m.setting_text[k] = buf;
+    let (edge, gap) = (16.0, 12.0);
+    // The centre: as near the edge as the widest side allows.
+    let cx = if right {
+        (512.0 - edge - gap - widths[1]).min(512.0 - edge - widths[0] / 2.0).min(512.0 - edge - widths[2] / 2.0)
+    } else {
+        (edge + gap + widths[3]).max(edge + widths[0] / 2.0).max(edge + widths[2] / 2.0)
+    };
+    let at = [
+        (cx - widths[0] / 2.0, cy - 30.0),
+        (cx + gap, cy - 8.0),
+        (cx - widths[2] / 2.0, cy + 14.0),
+        (cx - gap - widths[3], cy - 8.0),
+    ];
+    set_anchor(m, Anchor { x: Some(if right { 512.0 } else { 0.0 }), y: anchor_y });
+    let s = &mut m.setting[k];
+    crate::spr::set_clm(s, 16, 0, 0, 1);
+    s.set_alpha(alpha);
+    for (d, l) in labels.iter().enumerate() {
+        let Some((_, colour)) = l else { continue };
+        // A black copy a pixel down and right first, to read on bright
+        // ground.
+        for (c, off) in [(L1_SHADOW, 1.0), (*colour, 0.0)] {
+            s.set_colour(c);
+            (s.dx, s.dy) = (at[d].0 + off, at[d].1 + off);
+            s.make_packet(d as i32);
+        }
+    }
+    set_anchor(m, Anchor::NONE);
 }
 
 fn slot_item(d: usize) -> Option<(i16, i16)> {
