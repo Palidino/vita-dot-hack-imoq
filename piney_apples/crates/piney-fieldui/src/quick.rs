@@ -23,9 +23,18 @@
 //! skill). Cross saves carry it with the folder, but changing it is no
 //! change to sync: it goes up with the next save (piney-cloud's
 //! `RIDING`). Until the game has saved once there is no folder, and the
-//! file stays where the runner kept it before (the card folder's
-//! `dpad-shortcuts-<volume>.txt`), moved in once the folder is there. With none set the game plays as it did:
+//! file is kept beside it (the card folder's
+//! `piney-settings-<volume>.txt`), moved in once the folder is there. With none set the game plays as it did:
 //! the D-Pad walks, L1 turns the camera and the lists are the game's.
+//!
+//! Learned skills, as .hack//G.U.'s arts: every skill of a piece Kite
+//! carries or wears and could wear (his weapon category and the armour,
+//! up to his job's level, as the Equipment page offers them) is kept for
+//! good ([`learn`], `known` in the file; it grows whether the switch is
+//! on or off). With START in OPTION's list turning it on, Kite's Skills
+//! pages hold those as well as the equipment's (`items::skill_list`), each
+//! on its own kind's page. A volume's first start takes the one before's
+//! list ([`open`]'s `carry`).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -50,7 +59,7 @@ pub const ORDER_SLOT: u8 = 8;
 /// (First Aid!, Attack!, Skills!, Magic!).
 pub const ORDER_ROWS: [usize; 4] = [1, 5, 0, 6];
 
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 struct Slots {
     items: [Option<(i16, i16)>; 4],
     skills: [Option<i16>; 4],
@@ -60,11 +69,16 @@ struct Slots {
     /// R1 held out of battle makes Kite run 1.5 times as fast (off until
     /// SELECT in OPTION turns it on).
     sprint: bool,
+    /// Kite's Skills pages take the learned skills (off until START in
+    /// OPTION turns it on).
+    learned: bool,
+    /// Every skill learned, lowest first.
+    known: Vec<i16>,
 }
 
 /// The shortcuts' file in the game's save folder (piney-cloud's `RIDING`
 /// names it too).
-pub const FILE: &str = "piney-shortcuts.txt";
+pub const FILE: &str = "piney-settings.txt";
 
 struct Shortcuts {
     /// In the save folder.
@@ -75,7 +89,11 @@ struct Shortcuts {
 }
 
 static SHORTCUTS: Mutex<Shortcuts> =
-    Mutex::new(Shortcuts { file: None, before: None, slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false } });
+    Mutex::new(Shortcuts {
+        file: None,
+        before: None,
+        slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false, learned: false, known: Vec::new() },
+    });
 
 fn with<R>(f: impl FnOnce(&mut Shortcuts) -> R) -> R {
     f(&mut SHORTCUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -84,10 +102,17 @@ fn with<R>(f: impl FnOnce(&mut Shortcuts) -> R) -> R {
 /// Reads the shortcuts from `file`, in the game's save folder, or from
 /// `before` where there is none there yet (none when neither is), and keeps
 /// them in `file` from now on, in `before` while the folder is missing.
-/// One kept in `before` moves to `file` once the folder is there.
-pub fn open(file: PathBuf, before: PathBuf) {
-    let text = std::fs::read_to_string(&file).or_else(|_| std::fs::read_to_string(&before)).unwrap_or_default();
-    let slots = parse(&text);
+/// One kept in `before` moves to `file` once the folder is there. With no
+/// skills learned yet, the previous volume's file (`carry`) gives its
+/// learned skills and their switch.
+pub fn open(file: PathBuf, before: PathBuf, carry: Option<PathBuf>) {
+    let mut text = std::fs::read_to_string(&file).or_else(|_| std::fs::read_to_string(&before)).unwrap_or_default();
+    let mut slots = parse(&text);
+    if let Some(old) = carry.and_then(|c| std::fs::read_to_string(c).ok())
+        && carry_into(&mut slots, &old)
+    {
+        text = "carried".into();
+    }
     with(|s| {
         s.file = Some(file);
         s.before = Some(before);
@@ -98,12 +123,32 @@ pub fn open(file: PathBuf, before: PathBuf) {
     }
 }
 
+/// With none learned in `slots`, the learned skills and their switch of
+/// the volume before's file (`old`). Whether any came.
+fn carry_into(slots: &mut Slots, old: &str) -> bool {
+    if !slots.known.is_empty() {
+        return false;
+    }
+    let old = parse(old);
+    if old.known.is_empty() {
+        return false;
+    }
+    slots.known = old.known;
+    slots.learned = old.learned;
+    true
+}
+
 fn parse(text: &str) -> Slots {
     let mut slots = Slots::default();
     for line in text.lines() {
         let w: Vec<&str> = line.split_whitespace().collect();
         let n = |k: usize| w.get(k).and_then(|v| v.parse::<i16>().ok());
         match (w.first(), n(1), n(2)) {
+            (Some(&"known"), _, _) => {
+                slots.known.extend(w[1..].iter().filter_map(|v| v.parse::<i16>().ok()).filter(|&v| v >= 0));
+                slots.known.sort_unstable();
+                slots.known.dedup();
+            }
             (Some(name), Some(cat), Some(id)) => {
                 if let Some(d) = NAMES.iter().position(|n| n == name) {
                     slots.items[d] = Some((cat, id));
@@ -111,6 +156,7 @@ fn parse(text: &str) -> Slots {
             }
             (Some(&"orders"), None, None) => slots.orders = w.get(1) == Some(&"on"),
             (Some(&"sprint"), None, None) => slots.sprint = w.get(1) == Some(&"on"),
+            (Some(&"learned"), None, None) => slots.learned = w.get(1) == Some(&"on"),
             (Some(name), Some(skill), None) => {
                 if let Some(f) = FACES.iter().position(|n| n == name) {
                     slots.skills[f] = Some(skill);
@@ -139,6 +185,13 @@ fn text(slots: &Slots) -> String {
     }
     if slots.sprint {
         out.push_str("sprint on\n");
+    }
+    if slots.learned {
+        out.push_str("learned on\n");
+    }
+    if !slots.known.is_empty() {
+        let list: Vec<String> = slots.known.iter().map(i16::to_string).collect();
+        out.push_str(&format!("known {}\n", list.join(" ")));
     }
     out
 }
@@ -243,10 +296,104 @@ pub fn toggle_sprint() -> bool {
     on
 }
 
-/// OPTION's list: whether the sprint is on and that SELECT turns it.
+/// OPTION's list: whether the sprint is on and that SELECT turns it, and
+/// below, whether the learned skills are and that START turns them.
 pub fn sprint_hint(m: &mut MenuCtrl) {
     let text: &[u8] = if sprint_on() { b": R1 SPRINT ON" } else { b": R1 SPRINT OFF" };
     crate::menus::item::quick_hint_box(m, 14, &[], text);
+    let text: &[u8] = if learned_on() { b": LEARNED SKILLS ON" } else { b": LEARNED SKILLS OFF" };
+    crate::menus::item::hint_box_at(m, 17, crate::menus::item::START_PICTURE, 288.0 + LEARNED_HINT_DY, &[], text);
+}
+
+/// The learned skills' line under the sprint's in OPTION.
+const LEARNED_HINT_DY: f32 = 30.0;
+
+thread_local! {
+    static LEARNED_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The learned skills on or off for this thread alone, as
+/// [`set_orders_here`].
+pub fn set_learned_here(on: Option<bool>) {
+    LEARNED_HERE.with(|c| c.set(on));
+}
+
+/// Kite's Skills pages take the learned skills.
+pub fn learned_on() -> bool {
+    LEARNED_HERE.with(std::cell::Cell::get).unwrap_or_else(|| with(|s| s.slots.learned))
+}
+
+/// START in OPTION's list: the learned skills on or off. Whether on now.
+pub fn toggle_learned() -> bool {
+    let mut on = false;
+    change(|s| {
+        s.learned = !s.learned;
+        on = s.learned;
+    });
+    on
+}
+
+/// The skills learned, lowest first.
+pub fn known() -> Vec<i16> {
+    with(|s| s.slots.known.clone())
+}
+
+/// Frames between looks at Kite's bag and equipment.
+const LEARN_EVERY: u32 = 15;
+
+/// Every [`LEARN_EVERY`] frames: the skills of each piece Kite carries or
+/// wears and could wear kept ([`learn_skills`]). Draws on nothing of the
+/// game's state but reads.
+pub fn learn(x: &Ctx) {
+    if x.count % LEARN_EVERY != 0 {
+        return;
+    }
+    let raw = &x.texts.pers.equip_raw;
+    let spc = piney_battle::param::SpcParam::from_save(&x.save.save, 0);
+    learn_skills(&wearable_skills(raw, &spc, (0..items::ITEMS).map(|k| items::save_item(x.save, 0, k))));
+}
+
+/// The skills of the pieces among `bag` and `spc`'s equipment that `spc`
+/// could wear: its job's weapon category and the armour, up to its job's
+/// level (the Equipment page's candidates).
+pub fn wearable_skills(
+    raw: &crate::menus::equip::EquipRaw,
+    spc: &piney_battle::param::SpcParam,
+    bag: impl Iterator<Item = Item>,
+) -> Vec<i16> {
+    let (wcat, max) = crate::menus::equip::job_weapon(i32::from(spc.job));
+    let mut out = Vec::new();
+    let mut take = |cat: i32, id: i32| {
+        if id >= 0 && raw.level(cat, id) <= max {
+            // Data Drain (2-5) is the events' to give.
+            out.extend(raw.skills(cat, id).into_iter().filter(|&s| s >= 0 && !(2..6).contains(&s)));
+        }
+    };
+    for (cat, k) in [(6, 0), (7, 1), (8, 2), (9, 3)] {
+        take(cat, i32::from(spc.equipment[k]));
+    }
+    if (0..6).contains(&spc.job) {
+        take(wcat, i32::from(spc.equipment[4]));
+    }
+    for it in bag.filter(|it| it.id >= 0 && it.num != 0) {
+        let cat = i32::from(it.cat);
+        if cat == wcat || (6..10).contains(&cat) {
+            take(cat, i32::from(it.id));
+        }
+    }
+    out
+}
+
+/// `skills` kept as learned; the file written only when one is new.
+pub fn learn_skills(skills: &[i16]) {
+    let new = with(|s| skills.iter().any(|v| *v >= 0 && s.slots.known.binary_search(v).is_err()));
+    if new {
+        change(|s| {
+            s.known.extend(skills.iter().filter(|&&v| v >= 0));
+            s.known.sort_unstable();
+            s.known.dedup();
+        });
+    }
 }
 
 /// L1 is the shortcuts' in the field, not the camera's.
@@ -535,6 +682,8 @@ mod tests {
             skills: [None, None, Some(45), Some(2)],
             orders: true,
             sprint: true,
+            learned: true,
+            known: vec![6, 150],
         };
         assert_eq!(parse(&text(&slots)), slots);
         let read = parse("left 10 1\nnonsense\nup x 2\ncross 7\n");
@@ -546,12 +695,28 @@ mod tests {
     }
 
     #[test]
+    fn learned_skills_keep_and_carry_to_the_next_volume() {
+        let s = parse("up 10 3\nlearned on\nknown 153 6 233 6\n");
+        assert_eq!((s.learned, s.known.clone()), (true, vec![6, 153, 233]));
+        assert_eq!(parse(&text(&s)), s);
+        // Mutation's first start: Infection's skills and switch, not its
+        // item shortcuts (the ids are the volume's).
+        let mut next = parse("cross 45\n");
+        assert!(carry_into(&mut next, &text(&s)));
+        assert_eq!((next.learned, next.known.clone(), next.items, next.skills[2]), (true, vec![6, 153, 233], [None; 4], Some(45)));
+        // Once it has its own, the volume before's are left.
+        let mut own = parse("known 7\n");
+        assert!(!carry_into(&mut own, &text(&s)));
+        assert_eq!(own.known, [7]);
+    }
+
+    #[test]
     fn the_file_moves_into_the_save_folder_once_there() {
         let root = std::env::temp_dir().join(format!("piney-quick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let folder = root.join("BASLUS-20267DOTHACK");
-        let (file, before) = (folder.join(FILE), root.join("dpad-shortcuts-inf.txt"));
+        let (file, before) = (folder.join(FILE), root.join("piney-settings-inf.txt"));
         // No save folder yet: kept beside.
         place(&file, Some(&before), "orders on\n").unwrap();
         assert!(before.exists() && !file.exists());

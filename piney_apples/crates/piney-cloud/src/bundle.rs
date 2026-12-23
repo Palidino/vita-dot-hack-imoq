@@ -22,7 +22,7 @@ const MAGIC: &[u8] = b"PINEYCARD1\n";
 /// in the folder's copy, but leave its hash alone, so changing them is no
 /// change to sync (they go up with the next save), and a copy without them
 /// (from a build before them) leaves the console's own in place.
-pub const RIDING: &[&str] = &["piney-shortcuts.txt"];
+pub const RIDING: &[&str] = &["piney-settings.txt"];
 
 /// Whether `name` is one of the [`RIDING`] files.
 pub fn riding(name: &str) -> bool {
@@ -205,7 +205,7 @@ mod tests {
     fn the_shortcuts_leave_the_hash_alone() {
         let save = Bundle { files: vec![("dhdata01".into(), vec![1, 2, 3])] };
         let mut with = save.clone();
-        with.files.push(("piney-shortcuts.txt".into(), b"up 10 3\n".to_vec()));
+        with.files.push(("piney-settings.txt".into(), b"up 10 3\n".to_vec()));
         assert_eq!(with.hash(), save.hash());
         let mut came = save.clone();
         came.keep_riding_from(&with);

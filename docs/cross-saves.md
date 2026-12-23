@@ -40,7 +40,7 @@ the first one's gist and doesn't make a new one:
 Each upload is a gist revision, so older saves can be recovered from the
 gist's history on github.com.
 
-The port's button shortcuts (`piney-shortcuts.txt`, `piney_fieldui::quick`)
+The port's button shortcuts (`piney-settings.txt`, `piney_fieldui::quick`)
 are kept in the volume's save folder and travel in its `.card`, but
 `bundle::RIDING` leaves them out of the folder's hash: changing them is no
 change to sync, so they go up with the next save and come down with it.

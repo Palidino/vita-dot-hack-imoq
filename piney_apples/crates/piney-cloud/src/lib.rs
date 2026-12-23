@@ -723,8 +723,8 @@ mod tests {
         let gh = Fake::default();
         let vita = Console::new("vita-keys");
         let switch = Console::new("switch-keys");
-        let keys = |c: &Console| fs::read_to_string(c.root.join("card/BASLUS-20267DOTHACK/piney-shortcuts.txt")).ok();
-        let set_keys = |c: &Console, t: &str| fs::write(c.root.join("card/BASLUS-20267DOTHACK/piney-shortcuts.txt"), t).unwrap();
+        let keys = |c: &Console| fs::read_to_string(c.root.join("card/BASLUS-20267DOTHACK/piney-settings.txt")).ok();
+        let set_keys = |c: &Console, t: &str| fs::write(c.root.join("card/BASLUS-20267DOTHACK/piney-settings.txt"), t).unwrap();
         vita.save(b"level 10");
         vita.cloud.finish_link(&gh, "t").unwrap();
         switch.cloud.finish_link(&gh, "t").unwrap();
@@ -750,7 +750,7 @@ mod tests {
         assert_eq!(keys(&vita).as_deref(), Some("up 10 4\n"));
 
         // A save from a build without them keeps the Vita's.
-        fs::remove_file(switch.root.join("card/BASLUS-20267DOTHACK/piney-shortcuts.txt")).unwrap();
+        fs::remove_file(switch.root.join("card/BASLUS-20267DOTHACK/piney-settings.txt")).unwrap();
         switch.save(b"level 13");
         assert_eq!(switch.cloud.push(&gh).unwrap().uploaded.len(), 1);
         assert_eq!(vita.sync(&gh, Choice::Skip).0, [Step::Download]);

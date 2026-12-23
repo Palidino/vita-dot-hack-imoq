@@ -130,10 +130,24 @@ exception: it is the lock-on from the start.)
   as fast. Out of battle, R then no longer turns the camera; in battle
   it works as before.
 
-The shortcuts and switches are kept per game, in that game's save folder
-(`piney-shortcuts.txt`). With cross saves they travel with your saves:
-a change to them goes up with your next save, and comes down on another
-console with that save.
+### Learned skills
+
+Like the arts in .hack//G.U., Kite can keep the skills his equipment
+teaches instead of having to wear the piece. Every weapon and piece of
+armour he carries or wears, and could equip, adds its skills to a list
+he keeps for good. That covers pickups, chests, shops and trades, not
+just equipping. The list keeps growing whether the option is on or
+off. Switch it on with **Start** in the Option menu: the Skills menu then
+holds every skill learned so far, each on its own page (Repth under
+Recovery and so on), as well as what his equipment gives now. Pages
+longer than the window scroll. Off, the Skills menu is the game's. Only
+Kite learns this way; the party keeps the game's rules. A new game of
+the next volume starts with the previous volume's learned skills.
+
+The shortcuts, switches and learned skills are kept per game, in that
+game's save folder (`piney-settings.txt`). With cross saves they travel
+with your saves: a change to them goes up with your next save, and comes
+down on another console with that save.
 
 ### Other changes
 

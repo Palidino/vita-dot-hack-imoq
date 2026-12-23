@@ -23,6 +23,12 @@ pub const EVENT_STATUS: usize = 0x64f8;
 pub const ITEMS: usize = 40;
 pub const SKILL_SLOTS: usize = 20;
 
+/// The most a Skills page can hold: the game's lists hold [`SKILL_SLOTS`]
+/// in all, but with the port's learned skills (`crate::quick`) Kite's pages
+/// hold every one he has learned of their kind (Infection's equipment has
+/// up to 60 spells for a twin blade).
+pub const SKILL_PAGE: usize = 128;
+
 /// `ccSkillParam` (0x38 bytes), what the menus read of it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkillParam {
@@ -200,8 +206,12 @@ pub fn del_item(save: &mut SaveState, pc: usize, cat: i32, id: i32, n: i32) {
 /// `SetSkillList(pc, page, list, 0)` (0x00526ed0): member `pc`'s skills
 /// on a page of the Skills menu (0 attack, 1 magic, 2 recovery, 3
 /// strengthen, 4 weaken, 5 Data Drain), -1 past the end.
-pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i16; SKILL_SLOTS] {
-    let mut out = [-1i16; SKILL_SLOTS];
+///
+/// With the port's learned skills on (`crate::quick::learned_on`), Kite's
+/// pages 0-4 take every learned skill of their kind too, lowest first with
+/// the equipment's.
+pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i16; SKILL_PAGE] {
+    let mut out = [-1i16; SKILL_PAGE];
     let mut n = 0usize;
     if page == 5 {
         let mut drains = 0;
@@ -226,8 +236,15 @@ pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i1
         }
         return out;
     }
-    for k in 0..SKILL_SLOTS {
-        let s = save_skill(save, pc, k);
+    let mut had: Vec<i16> = (0..SKILL_SLOTS).map(|k| save_skill(save, pc, k)).collect();
+    if pc == 0 && crate::quick::learned_on() {
+        let mut all: Vec<i16> = had.iter().copied().filter(|&s| s >= 0).collect();
+        all.extend(crate::quick::known());
+        all.sort_unstable();
+        all.dedup();
+        had = all;
+    }
+    for s in had {
         if s < 0 {
             continue;
         }
@@ -242,7 +259,7 @@ pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i1
             4 => kind & 0x20000 != 0,
             _ => false,
         };
-        if take && n < SKILL_SLOTS {
+        if take && n < SKILL_PAGE {
             out[n] = s;
             n += 1;
         }

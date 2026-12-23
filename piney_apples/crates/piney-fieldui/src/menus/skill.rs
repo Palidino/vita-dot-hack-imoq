@@ -8,7 +8,7 @@
 use piney_desktop::eef::from_int;
 
 use crate::ctrl::{Ctx, Flow, MenuCtrl, SE_BACK, SE_OK};
-use crate::items::{self, PLCOL, SKILL_SLOTS};
+use crate::items::{self, PLCOL, SKILL_PAGE};
 use crate::menus::check_operate;
 use crate::menus::system::{push_msg_requests, str_cat};
 use crate::spr::{font_type, make_num, set_clm};
@@ -29,7 +29,7 @@ fn idx(m: &MenuCtrl) -> usize {
 }
 
 /// `SetSkillList(0, page, list, 1)`: the list's count into `my`.
-pub fn set_skill_list_fit(m: &mut MenuCtrl, x: &Ctx, pc: usize) -> [i16; SKILL_SLOTS] {
+pub fn set_skill_list_fit(m: &mut MenuCtrl, x: &Ctx, pc: usize) -> [i16; SKILL_PAGE] {
     let i = idx(m);
     let page = i32::from(m.lists[i].page);
     let list = items::skill_list(&x.texts.items, x.save, pc, page);
@@ -270,26 +270,29 @@ pub fn skill_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
         }
         let Some(p) = x.texts.items.skill(i32::from(skill)).cloned() else { continue };
         str_cat(&mut buf, &p.name, 16);
-        let bit = 1u32 << s2;
-        if x.world.game.area == 0 || i32::from(sp) < p.cost {
-            m.reverse_head |= bit;
+        // The game's lists stop at 20, inside `reverse_head`'s bits; the
+        // learned skills' longer pages (crate::quick) keep the rest here.
+        let dim = if x.world.game.area == 0 || i32::from(sp) < p.cost {
+            true
         } else if items::check_skill_useful(
             &x.texts.items,
             &x.world,
             i32::from(skill),
             items::drain_off(x.texts.volume, &x.save.save),
         ) {
-            m.reverse_head &= !bit;
+            false
         } else {
-            m.reverse_head |= bit;
-            if m.menu == 72 && skill != 180 {
-                let pg = m.lists[i].page;
-                if x.world.game.in_battle != 0 || !(pg == 0 || pg == 1 || pg == 4) {
-                    m.reverse_head &= !bit;
-                }
+            let pg = m.lists[i].page;
+            !(m.menu == 72 && skill != 180 && (x.world.game.in_battle != 0 || !(pg == 0 || pg == 1 || pg == 4)))
+        };
+        if let Some(bit) = 1u32.checked_shl(s2 as u32).filter(|_| s2 < 32) {
+            if dim {
+                m.reverse_head |= bit;
+            } else {
+                m.reverse_head &= !bit;
             }
         }
-        let c = if m.reverse_head & bit != 0 { 0 } else { 7 };
+        let c = if dim { 0 } else { 7 };
         m.setting[kanji].set_colour(c);
         m.font.set_colour(c);
         m.setting[kanji].set_alpha(m.kanji_alpha);

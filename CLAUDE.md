@@ -296,8 +296,8 @@ cloned beside the repo (gitignored).
   in its place: triangle up, circle right, cross down, square left; for
   the Switch, whose SELECT is left of its pad), a direction in a field or dungeon
   opens TARGET for it and closes to the field; kept in the volume's save
-  folder as `piney-shortcuts.txt` (`quick::FILE`; the card folder's old
-  `dpad-shortcuts-<vol>.txt` until the first save, then moved in), which
+  folder as `piney-settings.txt` (`quick::FILE`; the card folder's
+  `piney-settings-<vol>.txt` until the first save, then moved in), which
   cross saves carry with the folder but leave out of its hash
   (piney-cloud `bundle::RIDING`: a change goes up with the next save, a
   copy without it keeps the console's); with any set the D-Pad no longer
@@ -323,6 +323,21 @@ cloned beside the repo (gitignored).
   old fork point and conflicted everywhere): piney-rules' `fortune_wire`
   rule, off upstream, on in vita-step (`port_rules`, also vita_view);
   the action button on a trapped box uses a wire from the bag first.
+  Learned skills (G.U.-style arts; `quick::learn`, every 15 frames
+  from `FieldUi::run`): each skill of a piece in Kite's bag or worn that
+  his job could wear (`job_weapon`'s category and level, armour 6-9) is
+  kept (`known` in the shortcuts file, grows on or off; Data Drain 2-5
+  left out). START in OPTION (`learned on`, line under the sprint's,
+  START picture 1792,3776) puts them on Kite's Skills pages
+  (`items::skill_list`, pc 0, merged lowest first; off: the game's list
+  exactly). Pages hold up to `SKILL_PAGE` (128; the game's lists 20 in
+  all, Infection's twin blade could learn 27 attack, 60 magic) and
+  scroll; `reverse_head`'s 32 bits only colour the first 32 rows, the
+  rest coloured locally. A volume's first start takes the one before's
+  list and switch (`quick::open`'s carry, `carry_into`). Tests
+  `learned_skills_stay_after_the_piece_goes`, `a_learned_skill_casts`,
+  `learned_skills_shots` (ignored). Field out-of-battle attack skills are
+  greyed by the game itself (no enemy in reach).
   Upstream's other commit since our sync (minimap size, desktop only)
   is not taken. R1 sprint: off until SELECT in START's OPTION list
   (line under the list; `sprint on` in the shortcuts file); then R1

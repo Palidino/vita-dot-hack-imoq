@@ -474,7 +474,17 @@ fn quick_hint(m: &mut MenuCtrl) {
 /// page draws, the window's button cells `buttons`, then `text` in the
 /// small font.
 pub(crate) fn quick_hint_box(m: &mut MenuCtrl, w: i32, buttons: &[i32], text: &[u8]) {
-    let (x0, y0) = (49.0, 288.0);
+    hint_box_at(m, w, SELECT_PICTURE, 288.0, buttons, text);
+}
+
+/// The window texture's SELECT and START pictures (u, v, width), as the
+/// controller page draws them.
+pub(crate) const SELECT_PICTURE: (i32, i32, i32) = (1024, 3776, 48);
+pub(crate) const START_PICTURE: (i32, i32, i32) = (1792, 3776, 39);
+
+/// [`quick_hint_box`] with `picture` first, `y0` down.
+pub(crate) fn hint_box_at(m: &mut MenuCtrl, w: i32, picture: (i32, i32, i32), y0: f32, buttons: &[i32], text: &[u8]) {
+    let x0 = 49.0;
     let a = m.kanji_alpha;
     let c = if m.exception_disp == 1 { 7 } else { 0 };
     m.win.set_colour(c);
@@ -483,12 +493,13 @@ pub(crate) fn quick_hint_box(m: &mut MenuCtrl, w: i32, buttons: &[i32], text: &[
     m.win.dy = y0;
     crate::window::disp_square(&mut m.win, w, 0, None);
     let win = &mut m.win;
-    (win.wu, win.wv, win.wi, win.su, win.sv, win.sx, win.sy) = (1024, 3776, 1, 48, 12, 48.0, 12.0);
+    let (pu, pv, pw) = picture;
+    (win.wu, win.wv, win.wi, win.su, win.sv, win.sx, win.sy) = (pu, pv, 1, pw, 12, pw as f32, 12.0);
     win.set_colour(7);
     win.dx = x0 + 12.0;
     win.dy = y0 + 11.0;
     win.make_packet(0);
-    let mut tx = x0 + 66.0;
+    let mut tx = x0 + 18.0 + pw as f32;
     if !buttons.is_empty() {
         font_type(&mut m.font, 0);
         m.font.set_colour(7);
