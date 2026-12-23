@@ -33,13 +33,22 @@ pub const FACES: [&str; 4] = ["triangle", "circle", "cross", "square"];
 pub const FACE_BITS: u32 = 0xf0;
 
 /// A slot of [`Shortcuts`] as [`crate::ctrl::MenuCtrl::quick_req`] and the
-/// field carry it: 0-3 the directions, 4-7 the face buttons.
+/// field carry it: 0-3 the directions, 4-7 the face buttons, 8-11 L1 with
+/// a direction (the party's orders, [`ORDER_ROWS`]).
 pub const FACE_SLOT: u8 = 4;
+pub const ORDER_SLOT: u8 = 8;
+
+/// L1 with up, right, down or left: CHAT's Skill Usage row it gives
+/// (First Aid!, Attack!, Skills!, Magic!).
+pub const ORDER_ROWS: [usize; 4] = [1, 5, 0, 6];
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Slots {
     items: [Option<(i16, i16)>; 4],
     skills: [Option<i16>; 4],
+    /// L1 with a direction gives the party's orders (off until SELECT in
+    /// CHAT's Skill Usage page turns it on).
+    orders: bool,
 }
 
 struct Shortcuts {
@@ -48,7 +57,7 @@ struct Shortcuts {
 }
 
 static SHORTCUTS: Mutex<Shortcuts> =
-    Mutex::new(Shortcuts { file: None, slots: Slots { items: [None; 4], skills: [None; 4] } });
+    Mutex::new(Shortcuts { file: None, slots: Slots { items: [None; 4], skills: [None; 4], orders: false } });
 
 fn with<R>(f: impl FnOnce(&mut Shortcuts) -> R) -> R {
     f(&mut SHORTCUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -76,6 +85,7 @@ fn parse(text: &str) -> Slots {
                     slots.items[d] = Some((cat, id));
                 }
             }
+            (Some(&"orders"), None, None) => slots.orders = w.get(1) == Some(&"on"),
             (Some(name), Some(skill), None) => {
                 if let Some(f) = FACES.iter().position(|n| n == name) {
                     slots.skills[f] = Some(skill);
@@ -98,6 +108,9 @@ fn text(slots: &Slots) -> String {
         if let Some(skill) = s {
             out.push_str(&format!("{} {skill}\n", FACES[f]));
         }
+    }
+    if slots.orders {
+        out.push_str("orders on\n");
     }
     out
 }
@@ -136,6 +149,36 @@ pub fn any() -> bool {
 /// Any face button has a skill: L1 is the shortcuts' in the field.
 pub fn any_skill() -> bool {
     with(|s| s.slots.skills.iter().any(Option::is_some))
+}
+
+thread_local! {
+    static ORDERS_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The orders on or off for this thread alone, over the player's setting
+/// (`None` back to it): for tests, which share the process's setting.
+pub fn set_orders_here(on: Option<bool>) {
+    ORDERS_HERE.with(|c| c.set(on));
+}
+
+/// L1 with a direction gives the party's orders.
+pub fn orders_on() -> bool {
+    ORDERS_HERE.with(std::cell::Cell::get).unwrap_or_else(|| with(|s| s.slots.orders))
+}
+
+/// SELECT in CHAT's Skill Usage page: the orders on or off. Whether on now.
+pub fn toggle_orders() -> bool {
+    let mut on = false;
+    change(|s| {
+        s.orders = !s.orders;
+        on = s.orders;
+    });
+    on
+}
+
+/// L1 is the shortcuts' in the field, not the camera's.
+pub fn takes_l1() -> bool {
+    orders_on() || any_skill()
 }
 
 /// The direction an item is on.
@@ -196,6 +239,10 @@ fn find_skill(x: &Ctx, skill: i16) -> Option<(i16, i16)> {
 /// TARGET for its item or skill as if chosen in its list (the list set to
 /// it), or the buzz where that list would refuse it, or for an empty slot.
 pub fn open_target(m: &mut MenuCtrl, slot: usize, x: &mut Ctx) {
+    if slot >= usize::from(ORDER_SLOT) {
+        order(m, ORDER_ROWS[(slot - usize::from(ORDER_SLOT)).min(3)], x);
+        return;
+    }
     let found = if slot < 4 {
         slot_item(slot).and_then(|key| find(x, key)).map(|at| (5, at))
     } else {
@@ -227,6 +274,114 @@ pub fn open_target(m: &mut MenuCtrl, slot: usize, x: &mut Ctx) {
     m.quick_from = Some(menu);
 }
 
+/// L1 with a direction: CHAT's Skill Usage order `row` given to the
+/// party as OK on it does (each member told, "Everyone, <order>" in Kite's
+/// balloon), with no menu; the buzz alone or in a town, where CHAT has no
+/// such page.
+fn order(m: &mut MenuCtrl, row: usize, x: &mut Ctx) {
+    if x.world.party_num() < 2 || x.world.game.area == 0 {
+        x.se(SE_BUZZ);
+        return;
+    }
+    x.se(crate::ctrl::SE_OK);
+    let t = x.texts;
+    let cmd = t.bt_chat_act.get(row).copied().unwrap_or(0);
+    crate::menus::chat::order_all(x, cmd);
+    let piece = |v: &Vec<Vec<u8>>, k: usize| v.get(k).cloned().unwrap_or_default();
+    let mut line = piece(&t.chat_action, 5);
+    line.extend_from_slice(&piece(&t.chat_str, row));
+    crate::chat_msg::open_player(m, x, line);
+}
+
+/// The setting slots (kanji text) the L1 names use; no menu is open then.
+const L1_SETTINGS: [usize; 2] = [6, 7];
+/// How opaque the L1 names are (the GS's 128 is solid).
+const L1_ALPHA: i32 = 72;
+/// `spriteColorTable` 15: black.
+const L1_SHADOW: usize = 15;
+
+/// While L1 is held with the shortcuts on it (`World::quick_l1`): what
+/// L1 with each direction gives (the orders) near the screen's left edge,
+/// and Kite's skills on the face buttons near its right, each four laid
+/// out as their buttons are (up / triangle on top, then clockwise). A
+/// skill Kite lacks the SP for is grey.
+pub fn disp_l1(m: &mut MenuCtrl, x: &Ctx) {
+    use crate::disp::set_anchor;
+    use crate::spr::Anchor;
+    if !x.world.quick_l1 || m.menu_status != 0 {
+        return;
+    }
+    let (orders, skills) = with(|s| (s.slots.orders, s.slots.skills));
+    let orders = ORDERS_HERE.with(std::cell::Cell::get).unwrap_or(orders);
+    let sp = x.world.player().map_or(0, |p| i32::from(p.sp));
+    let mut sides: Vec<(bool, [Option<(Vec<u8>, usize)>; 4])> = Vec::new();
+    if orders {
+        let t = x.texts;
+        let label = |row: usize| {
+            let mut l = t.chat_str.get(row).cloned().unwrap_or_default();
+            while l.last().is_some_and(|&c| c == b'!' || c == 0 || c == b' ') {
+                l.pop();
+            }
+            (l, 7)
+        };
+        sides.push((false, ORDER_ROWS.map(|r| Some(label(r)))));
+    }
+    if skills.iter().any(Option::is_some) {
+        let label = |s: Option<i16>| {
+            let p = x.texts.items.skill(i32::from(s?))?;
+            let name: Vec<u8> = p.name.iter().copied().take_while(|&c| c != 0).collect();
+            Some((name, if sp < p.cost { 0 } else { 7 }))
+        };
+        // The face buttons' order (triangle, circle, cross, square) is
+        // already up, right, down, left.
+        sides.push((true, skills.map(label)));
+    }
+    for (right, labels) in sides {
+        let k = L1_SETTINGS[usize::from(right)];
+        // Each label a row of the slot's text, 16 half-width cells of 8.
+        let mut buf = Vec::new();
+        let mut widths = [0.0f32; 4];
+        for (d, l) in labels.iter().enumerate() {
+            let text = l.as_ref().map_or(&[][..], |(t, _)| t.as_slice());
+            let before = buf.len();
+            crate::menus::system::str_cat(&mut buf, text, 16);
+            let row = &buf[before..];
+            let used = row.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
+            widths[d] = (used * 8) as f32;
+        }
+        m.setting_text[k] = buf;
+        // Below the minimap (to y ~215), above the party's panels (~340).
+        let (edge, gap, cy) = (16.0, 12.0, 270.0);
+        // The centre: as near the edge as the widest side allows.
+        let cx = if right {
+            (512.0 - edge - gap - widths[1]).min(512.0 - edge - widths[0] / 2.0).min(512.0 - edge - widths[2] / 2.0)
+        } else {
+            (edge + gap + widths[3]).max(edge + widths[0] / 2.0).max(edge + widths[2] / 2.0)
+        };
+        let at = [
+            (cx - widths[0] / 2.0, cy - 30.0),
+            (cx + gap, cy - 8.0),
+            (cx - widths[2] / 2.0, cy + 14.0),
+            (cx - gap - widths[3], cy - 8.0),
+        ];
+        set_anchor(m, Anchor { x: Some(if right { 512.0 } else { 0.0 }), y: None });
+        let s = &mut m.setting[k];
+        crate::spr::set_clm(s, 16, 0, 0, 1);
+        s.set_alpha(L1_ALPHA);
+        for (d, l) in labels.iter().enumerate() {
+            let Some((_, colour)) = l else { continue };
+            // A black copy a pixel down and right first, to read on bright
+            // ground.
+            for (c, off) in [(L1_SHADOW, 1.0), (*colour, 0.0)] {
+                s.set_colour(c);
+                (s.dx, s.dy) = (at[d].0 + off, at[d].1 + off);
+                s.make_packet(d as i32);
+            }
+        }
+        set_anchor(m, Anchor::NONE);
+    }
+}
+
 fn slot_item(d: usize) -> Option<(i16, i16)> {
     with(|s| s.slots.items[d])
 }
@@ -253,7 +408,11 @@ mod tests {
 
     #[test]
     fn the_file_reads_back() {
-        let slots = Slots { items: [Some((10, 3)), None, Some((11, 40)), None], skills: [None, None, Some(45), Some(2)] };
+        let slots = Slots {
+            items: [Some((10, 3)), None, Some((11, 40)), None],
+            skills: [None, None, Some(45), Some(2)],
+            orders: true,
+        };
         assert_eq!(parse(&text(&slots)), slots);
         let read = parse("left 10 1\nnonsense\nup x 2\ncross 7\n");
         assert_eq!(read.items, [None, None, None, Some((10, 1))]);

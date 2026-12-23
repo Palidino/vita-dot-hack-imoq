@@ -976,7 +976,10 @@ impl Targeting {
         // personal menu could open (the events asked only on a push: the
         // game's own calls stay as they were).
         self.free = input.area != 0;
-        if let Some(d) = input.quick.filter(|_| self.free && host.check_operate(11)) {
+        // The orders (slots 8-11) as CHAT's operation (10), the rest as
+        // PERSONAL's (11).
+        let operation = |d: u8| if d >= 8 { 10 } else { 11 };
+        if let Some(d) = input.quick.filter(|&d| self.free && host.check_operate(operation(d))) {
             self.in_menu = true;
             out.step = Some(Ctrl::Quick(d));
             return out;

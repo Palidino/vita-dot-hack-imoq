@@ -191,6 +191,10 @@ pub struct World {
     /// piney-world; not the game's): its cursor is drawn green.
     #[serde(default)]
     pub target_locked: bool,
+    /// L1 held while the port's shortcuts have it (`crate::quick`): their
+    /// names are drawn at the screen's sides.
+    #[serde(default)]
+    pub quick_l1: bool,
     /// The characters on `cmndSortRoot`'s chain, in order.
     pub sorted: Vec<CharInfo>,
     /// `plw.pw->condition.dead` (the player is down).

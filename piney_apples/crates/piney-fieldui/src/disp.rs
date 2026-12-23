@@ -57,7 +57,7 @@ fn send(m: &mut MenuCtrl, obj: Obj) {
 
 /// Not the game's: the HUD scale's anchor ([`crate::spr::Anchor`]) for
 /// every packet the menu's sprites make from now on.
-fn set_anchor(m: &mut MenuCtrl, a: Anchor) {
+pub(crate) fn set_anchor(m: &mut MenuCtrl, a: Anchor) {
     for s in [
         &mut m.win,
         &mut m.win_pr,
@@ -266,6 +266,7 @@ pub fn disp(m: &mut MenuCtrl, x: &mut Ctx) {
         enemy_bars(m, x);
     }
     protect_marks(m, x);
+    crate::quick::disp_l1(m, x);
     set_anchor(m, Anchor::TOP_BAND);
     banner(m, x, blink);
     set_anchor(m, Anchor::TOP_LEFT);

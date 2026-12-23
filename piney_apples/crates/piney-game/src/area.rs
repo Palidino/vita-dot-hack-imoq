@@ -70,6 +70,10 @@ pub struct AreaMode {
     st: FieldState,
     setup: Setup,
     frames: u64,
+    /// L1 held while the shortcuts have it (draw only: the field UI shows
+    /// what L1 gives).
+    #[serde(default)]
+    quick_l1: bool,
     events: Vec<Event>,
     /// Where a change of scene was asked to go (raised once; the title
     /// shows it).
@@ -332,6 +336,7 @@ impl AreaMode {
             st,
             setup,
             frames: 0,
+            quick_l1: false,
             events,
             leaving: None,
             unported: None,
@@ -857,6 +862,7 @@ impl AreaMode {
             target,
             target_prev,
             target_locked: self.world.target_locked(),
+            quick_l1: self.quick_l1,
             sorted,
             player_dead: kite.is_some_and(|k| c.dead(k)),
             player_skill,
@@ -1773,9 +1779,11 @@ impl Mode for AreaMode {
     fn step(&mut self, pad: &Pad) -> Frame {
         let _prof = piney_data::prof::scope(piney_data::prof::AREA_STEP);
         // The port's shortcuts (piney_fieldui::quick), with the player free
-        // in a field or dungeon: with an item set, the D-Pad is theirs, not
-        // the walk's; with a skill set, L1 is theirs, not the camera's, and
-        // the face buttons too while it is held.
+        // in a field or dungeon: with the orders on (SELECT in CHAT's Skill
+        // Usage) L1 with a direction gives the party an order; with an item
+        // set, the D-Pad is theirs, not the walk's; with a skill set, the
+        // face buttons are theirs while L1 is held; with either of the
+        // last two, L1 is theirs, not the camera's.
         let stripped;
         let pad = {
             use piney_fieldui::quick;
@@ -1783,16 +1791,21 @@ impl Mode for AreaMode {
             let free = self.world.quick_free() && !self.asleep;
             let mut p = *pad;
             let mut slot = None;
-            if free && quick::any() {
-                slot = quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8);
+            if free && quick::orders_on() && p.direct.contains(B::L1) {
+                slot = quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8 + quick::ORDER_SLOT);
                 p = p.without_dpad();
             }
-            if free && quick::any_skill() {
-                if p.direct.contains(B::L1) {
-                    let face = quick::face_of_bits(p.push.bits()).map(|f| f as u8 + quick::FACE_SLOT);
-                    slot = slot.or(face);
-                    p = p.without(B(quick::FACE_BITS));
-                }
+            if free && quick::any() {
+                slot = slot.or(quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8));
+                p = p.without_dpad();
+            }
+            if free && quick::any_skill() && p.direct.contains(B::L1) {
+                let face = quick::face_of_bits(p.push.bits()).map(|f| f as u8 + quick::FACE_SLOT);
+                slot = slot.or(face);
+                p = p.without(B(quick::FACE_BITS));
+            }
+            self.quick_l1 = free && quick::takes_l1() && p.direct.contains(B::L1);
+            if free && quick::takes_l1() {
                 p = p.without(B::L1);
             }
             self.world.set_quick(slot);

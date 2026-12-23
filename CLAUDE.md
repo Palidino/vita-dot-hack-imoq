@@ -300,7 +300,16 @@ cloned beside the repo (gitignored).
   face button in Skills; with any set, L1 no longer turns the camera in
   the field and the face buttons are the shortcuts' while it is held;
   refused as the Skills list refuses: town, SP, Data Drain). Window type
-  2 cells 16-19 are circle, triangle, square, cross. All three
+  2 cells 16-19 are circle, triangle, square, cross. Party orders on
+  L1 + D-Pad (up First Aid!, right Attack!, down Skills!, left Magic!,
+  as CHAT's Skill Usage OK gives them): off until SELECT on that page
+  (square in the field opens it) turns them on, the state shown there;
+  saved as `orders on` in the same file. L1 is taken from the camera
+  only with the orders on or a skill set. Holding L1 then shows the
+  orders near the left edge and the skills near the right, laid out as
+  their buttons, translucent (`quick::disp_l1`, setting slots 6-7,
+  draw-only `World::quick_l1`); `l1_popup_shots` / `chat_orders_shots`
+  (ignored tests) take screenshots. All four
   are inert until used: R3 and SELECT-in-Items were unread. Only ask the
   events (`check_operate`) on a press: tests record every call.
   piney-game's 8 failing tests (movies, rewind, states, webp, no_cheese,
