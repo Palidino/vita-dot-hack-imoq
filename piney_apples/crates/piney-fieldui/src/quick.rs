@@ -17,9 +17,14 @@
 //!
 //! Either way TARGET closes to the field after, not to the list.
 //!
-//! The shortcuts are the player's, not the save's: a small text file the
-//! runner names ([`open`]), one line a slot (`up 10 3`: an item's category
-//! and id; `cross 45`: a skill). With none set the game plays as it did:
+//! The shortcuts are the player's, not the save's: a small text file in
+//! the game's save folder ([`FILE`], named by the runner: [`open`]), one
+//! line a slot (`up 10 3`: an item's category and id; `cross 45`: a
+//! skill). Cross saves carry it with the folder, but changing it is no
+//! change to sync: it goes up with the next save (piney-cloud's
+//! `RIDING`). Until the game has saved once there is no folder, and the
+//! file stays where the runner kept it before (the card folder's
+//! `dpad-shortcuts-<volume>.txt`), moved in once the folder is there. With none set the game plays as it did:
 //! the D-Pad walks, L1 turns the camera and the lists are the game's.
 
 use std::path::PathBuf;
@@ -57,27 +62,40 @@ struct Slots {
     sprint: bool,
 }
 
+/// The shortcuts' file in the game's save folder (piney-cloud's `RIDING`
+/// names it too).
+pub const FILE: &str = "piney-shortcuts.txt";
+
 struct Shortcuts {
+    /// In the save folder.
     file: Option<PathBuf>,
+    /// Where it is kept while there is no save folder.
+    before: Option<PathBuf>,
     slots: Slots,
 }
 
 static SHORTCUTS: Mutex<Shortcuts> =
-    Mutex::new(Shortcuts { file: None, slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false } });
+    Mutex::new(Shortcuts { file: None, before: None, slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false } });
 
 fn with<R>(f: impl FnOnce(&mut Shortcuts) -> R) -> R {
     f(&mut SHORTCUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-/// Reads the shortcuts from `file` (none when it is missing), and keeps
-/// them there from now on.
-pub fn open(file: PathBuf) {
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
+/// Reads the shortcuts from `file`, in the game's save folder, or from
+/// `before` where there is none there yet (none when neither is), and keeps
+/// them in `file` from now on, in `before` while the folder is missing.
+/// One kept in `before` moves to `file` once the folder is there.
+pub fn open(file: PathBuf, before: PathBuf) {
+    let text = std::fs::read_to_string(&file).or_else(|_| std::fs::read_to_string(&before)).unwrap_or_default();
     let slots = parse(&text);
     with(|s| {
         s.file = Some(file);
+        s.before = Some(before);
         s.slots = slots;
     });
+    if !text.is_empty() {
+        change(|_| {});
+    }
 }
 
 fn parse(text: &str) -> Slots {
@@ -126,15 +144,30 @@ fn text(slots: &Slots) -> String {
 }
 
 fn change(f: impl FnOnce(&mut Slots)) {
-    let (file, body) = with(|s| {
+    let (file, before, body) = with(|s| {
         f(&mut s.slots);
-        (s.file.clone(), text(&s.slots))
+        (s.file.clone(), s.before.clone(), text(&s.slots))
     });
     if let Some(file) = file
-        && let Err(e) = std::fs::write(&file, body)
+        && let Err(e) = place(&file, before.as_deref(), &body)
     {
-        eprintln!("piney-fieldui: shortcuts: {}: {e}", file.display());
+        eprintln!("piney-fieldui: shortcuts: {e}");
     }
+}
+
+/// Writes `body` to `file` when its folder is there, else to `before`; in
+/// the folder, takes `before` away. Writes nothing when the file already
+/// holds `body`.
+fn place(file: &std::path::Path, before: Option<&std::path::Path>, body: &str) -> Result<(), String> {
+    let in_folder = file.parent().is_some_and(std::path::Path::is_dir);
+    let to = if in_folder { file } else { before.unwrap_or(file) };
+    if !std::fs::read_to_string(to).is_ok_and(|t| t == body) {
+        std::fs::write(to, body).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    if in_folder && let Some(b) = before.filter(|b| b.exists()) {
+        let _ = std::fs::remove_file(b);
+    }
+    Ok(())
 }
 
 /// Puts `key` in `slot` of `slots`, out of any other; in `slot` already,
@@ -510,6 +543,24 @@ mod tests {
         assert_eq!(dir_of_bits(0x4000), Some(2));
         assert_eq!(dir_of_bits(0x0010), None);
         assert_eq!(face_of_bits(0x0040), Some(2));
+    }
+
+    #[test]
+    fn the_file_moves_into_the_save_folder_once_there() {
+        let root = std::env::temp_dir().join(format!("piney-quick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let folder = root.join("BASLUS-20267DOTHACK");
+        let (file, before) = (folder.join(FILE), root.join("dpad-shortcuts-inf.txt"));
+        // No save folder yet: kept beside.
+        place(&file, Some(&before), "orders on\n").unwrap();
+        assert!(before.exists() && !file.exists());
+        // The game saved: in the folder, the old one gone.
+        std::fs::create_dir_all(&folder).unwrap();
+        place(&file, Some(&before), "orders on\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "orders on\n");
+        assert!(!before.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

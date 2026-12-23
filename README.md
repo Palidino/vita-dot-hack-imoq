@@ -28,7 +28,6 @@ Early and in progress. Working on a real console:
 Not done yet:
 
 - The fields hold 30 fps with little to spare; busier ones may not
-- Much of the game past the first town has not been played on the Vita
 
 ## What you need
 
@@ -131,8 +130,10 @@ exception: it is the lock-on from the start.)
   as fast. Out of battle, R then no longer turns the camera; in battle
   it works as before.
 
-The shortcuts and switches are kept per game in the memory card folder
-(`dpad-shortcuts-<game>.txt`), not in your saves.
+The shortcuts and switches are kept per game, in that game's save folder
+(`piney-shortcuts.txt`). With cross saves they travel with your saves:
+a change to them goes up with your next save, and comes down on another
+console with that save.
 
 ### Other changes
 

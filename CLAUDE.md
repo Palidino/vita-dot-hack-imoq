@@ -295,8 +295,12 @@ cloned beside the repo (gitignored).
   SELECT + direction in Items assigns (or SELECT + the face button
   in its place: triangle up, circle right, cross down, square left; for
   the Switch, whose SELECT is left of its pad), a direction in a field or dungeon
-  opens TARGET for it and closes to the field; kept in the card folder's
-  `dpad-shortcuts-<vol>.txt`, not synced; with any set the D-Pad no longer
+  opens TARGET for it and closes to the field; kept in the volume's save
+  folder as `piney-shortcuts.txt` (`quick::FILE`; the card folder's old
+  `dpad-shortcuts-<vol>.txt` until the first save, then moved in), which
+  cross saves carry with the folder but leave out of its hash
+  (piney-cloud `bundle::RIDING`: a change goes up with the next save, a
+  copy without it keeps the console's); with any set the D-Pad no longer
   walks there; `Pad::dpad` tells the D-Pad from the stick's eighths).
   Skill shortcuts on L1 + a face button (same module and file: SELECT +
   face button in Skills; with any set, L1 no longer turns the camera in
