@@ -277,6 +277,17 @@ cloned beside the repo (gitignored).
   Checked on the console with the Switch port: a conflict chosen on the
   Switch, downloaded on the Vita, saved there, picked up on the Switch.
   `docs/cross-saves.md` is the porting guide.
+  2026-12-23: a conflict shows each copy's furthest slot (name, level,
+  play time, from the save index; `piney_cloud::conflict_text`, kept
+  under ~230 bytes) and its time in the Vita's time zone (SceRtc). A
+  refused token (401) offers a relink (`Cloud::relink`: same account keeps
+  its gist and `synced.json`). A failed upload pauses the game under a
+  Yes / No dialog (`cloud::take_warning`, checked before the swap: frames
+  held, `sound::PAUSED`, the screen copied as the dialog's backdrop, then
+  waits for the buttons to be let go); failures retry every minute. The
+  `cloudwarn` flag file (`relink` / `offline`) fakes one 20 s in.
+  SceMsgDialog's three buttons each need a label (an empty one: "Parameter
+  Error : 34", no dialog).
 - Boot failures (2026-12-21) show the reason in the system message dialog
   (`dialog::fatal`, via `present::failed(msg)`; OK quits) instead of the
   red screen: no disc image (names any other `.iso` in the folder),
