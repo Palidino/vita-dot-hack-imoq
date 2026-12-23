@@ -74,6 +74,9 @@ struct Slots {
     learned: bool,
     /// Every skill learned, lowest first.
     known: Vec<i16>,
+    /// The learned skills' pages put each group's highest level first
+    /// (START in Kite's Skills list).
+    best: bool,
 }
 
 /// The shortcuts' file in the game's save folder (piney-cloud's `RIDING`
@@ -92,7 +95,7 @@ static SHORTCUTS: Mutex<Shortcuts> =
     Mutex::new(Shortcuts {
         file: None,
         before: None,
-        slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false, learned: false, known: Vec::new() },
+        slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false, learned: false, known: Vec::new(), best: false },
     });
 
 fn with<R>(f: impl FnOnce(&mut Shortcuts) -> R) -> R {
@@ -157,6 +160,7 @@ fn parse(text: &str) -> Slots {
             (Some(&"orders"), None, None) => slots.orders = w.get(1) == Some(&"on"),
             (Some(&"sprint"), None, None) => slots.sprint = w.get(1) == Some(&"on"),
             (Some(&"learned"), None, None) => slots.learned = w.get(1) == Some(&"on"),
+            (Some(&"best"), None, None) => slots.best = w.get(1) == Some(&"first"),
             (Some(name), Some(skill), None) => {
                 if let Some(f) = FACES.iter().position(|n| n == name) {
                     slots.skills[f] = Some(skill);
@@ -188,6 +192,9 @@ fn text(slots: &Slots) -> String {
     }
     if slots.learned {
         out.push_str("learned on\n");
+    }
+    if slots.best {
+        out.push_str("best first\n");
     }
     if !slots.known.is_empty() {
         let list: Vec<String> = slots.known.iter().map(i16::to_string).collect();
@@ -302,7 +309,7 @@ pub fn sprint_hint(m: &mut MenuCtrl) {
     let text: &[u8] = if sprint_on() { b": R1 SPRINT ON" } else { b": R1 SPRINT OFF" };
     crate::menus::item::quick_hint_box(m, 14, &[], text);
     let text: &[u8] = if learned_on() { b": LEARNED SKILLS ON" } else { b": LEARNED SKILLS OFF" };
-    crate::menus::item::hint_box_at(m, 17, crate::menus::item::START_PICTURE, 288.0 + LEARNED_HINT_DY, &[], text);
+    crate::menus::item::hint_box_at(m, 17, crate::menus::item::START_PICTURE, 288.0 + LEARNED_HINT_DY, &[], text, None);
 }
 
 /// The learned skills' line under the sprint's in OPTION.
@@ -329,6 +336,32 @@ pub fn toggle_learned() -> bool {
     change(|s| {
         s.learned = !s.learned;
         on = s.learned;
+    });
+    on
+}
+
+thread_local! {
+    static BEST_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Best first on or off for this thread alone, as [`set_orders_here`].
+pub fn set_best_here(on: Option<bool>) {
+    BEST_HERE.with(|c| c.set(on));
+}
+
+/// The learned skills' pages put each element's single and area groups'
+/// highest level first.
+pub fn best_first() -> bool {
+    BEST_HERE.with(std::cell::Cell::get).unwrap_or_else(|| with(|s| s.slots.best))
+}
+
+/// START in Kite's Skills list (learned skills on): best first or not.
+/// Whether on now.
+pub fn toggle_best() -> bool {
+    let mut on = false;
+    change(|s| {
+        s.best = !s.best;
+        on = s.best;
     });
     on
 }
@@ -684,6 +717,7 @@ mod tests {
             sprint: true,
             learned: true,
             known: vec![6, 150],
+            best: true,
         };
         assert_eq!(parse(&text(&slots)), slots);
         let read = parse("left 10 1\nnonsense\nup x 2\ncross 7\n");

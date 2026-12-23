@@ -287,16 +287,41 @@ pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i1
 
 /// The learned skills' pages in order: by element (none first, then
 /// earth, water, fire, wood, thunder, darkness: the type bits' order),
+/// the element's summons (the help's "Summon") after the rest of it,
 /// single target before an area, level, SP, then the game's order (the
 /// skill's number: the Recovery, Support and Status pages carry no
 /// element, and their elemental ones are numbered earth to darkness).
+/// Best first (`crate::quick::best_first`): first each element's single
+/// and area groups' best (the highest level, then SP, then number), in
+/// that order, then each element's best summon, then the rest as before.
 pub fn learned_order(t: &ItemTables, list: &mut [i16]) {
-    list.sort_by_key(|&s| {
-        let p = t.skill(i32::from(s));
-        p.map_or((i32::MAX, false, 0, 0, s), |p| {
-            (piney_battle::skill::skill_attribute(p.kind as i32), p.target_range > 0.0, p.shown_level(), p.cost, s)
+    let summon = |s: i16| t.skill(i32::from(s)).is_some_and(|p| p.help[0].trim_ascii_end().ends_with(b"Summon"));
+    let key = |s: i16| {
+        t.skill(i32::from(s)).map_or((i32::MAX, false, false, 0, 0, s), |p| {
+            let el = piney_battle::skill::skill_attribute(p.kind as i32);
+            (el, summon(s), p.target_range > 0.0, p.shown_level(), p.cost, s)
         })
-    });
+    };
+    list.sort_by_key(|&s| key(s));
+    if !crate::quick::best_first() {
+        return;
+    }
+    // Sorted, each group's best is its last.
+    let group = |s: i16| {
+        let (el, sm, area, ..) = key(s);
+        (el, sm, area)
+    };
+    let picks: Vec<i16> = list
+        .iter()
+        .enumerate()
+        .filter(|&(k, &s)| list.get(k + 1).is_none_or(|&n| group(n) != group(s)))
+        .map(|(_, &s)| s)
+        .collect();
+    let (summons, best): (Vec<i16>, Vec<i16>) = picks.iter().partition(|&&s| summon(s));
+    let rest: Vec<i16> = list.iter().copied().filter(|s| !picks.contains(s)).collect();
+    for (slot, s) in list.iter_mut().zip(best.into_iter().chain(summons).chain(rest)) {
+        *slot = s;
+    }
 }
 
 /// How many entries a skill list holds, as `SetSkillList(.., 1)` counts

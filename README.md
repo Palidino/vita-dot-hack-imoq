@@ -140,7 +140,11 @@ just equipping. The list keeps growing whether the option is on or
 off. Switch it on with **Start** in the Option menu: the Skills menu then
 holds every skill learned so far, each on its own page (Repth under
 Recovery and so on), as well as what his equipment gives now. Pages
-longer than the window scroll. Off, the Skills menu is the game's. Only
+longer than the window scroll. They are sorted by element, then
+single target before area, then level and SP, with each element's
+summons last. **Start** in the Skills menu puts the best of each
+element's single-target and area skills (the highest level) at the top
+of the page, then each element's best summon, then the rest. Off, the Skills menu is the game's. Only
 Kite learns this way; the party keeps the game's rules. A new game of
 the next volume starts with the previous volume's learned skills.
 

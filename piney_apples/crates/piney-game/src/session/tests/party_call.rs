@@ -471,7 +471,8 @@ fn learned_skills_stay_after_the_piece_goes() {
 }
 
 /// Screenshots of the learned skills: OPTION's START line, then the Skills
-/// list's Magic page with every skill a twin blade could learn, scrolled.
+/// list's Magic page with every skill a twin blade could learn, scrolled,
+/// then START there: best first (the player's setting turned, then back).
 #[test]
 #[ignore]
 fn learned_skills_shots() {
@@ -497,12 +498,14 @@ fn learned_skills_shots() {
         (70, Buttons::TRIANGLE),
         (110, Buttons::CROSS),
         (140, Buttons::RIGHT),
+        (232, Buttons::START),
     ];
-    let shots = [35, 125, 158, 230];
+    let shots = [35, 125, 158, 230, 250];
     let mut pad = Pad::default();
     let still = Raw { analog: true, lx: 128, ly: 128, rx: 128, ry: 128, ..Raw::default() };
     let mut gs: Option<piney_gs::Gs> = None;
-    for i in 0..240u32 {
+    piney_fieldui::quick::set_best_here(None);
+    for i in 0..260u32 {
         let mut b = presses.iter().find(|p| p.0 == i).map_or(Buttons::NONE, |p| p.1);
         if (160..215).contains(&i) && i % 3 == 0 {
             b = Buttons::DOWN;
@@ -521,6 +524,7 @@ fn learned_skills_shots() {
         }
     }
     piney_fieldui::quick::set_learned_here(None);
+    piney_fieldui::quick::toggle_best();
 }
 
 /// A learned skill no piece Kite has gives is cast as the game's own: a

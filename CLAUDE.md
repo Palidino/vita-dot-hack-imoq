@@ -334,7 +334,13 @@ cloned beside the repo (gitignored).
   before area (`target_range` > 0), level (the help's "Lv. N",
   `SkillParam::shown_level`: summons 289/290's rows say 1), SP, number
   (Recovery/Support/Status carry no element; their elemental ones are
-  numbered earth to darkness). Pages hold up to `SKILL_PAGE` (128; the game's lists 20 in
+  numbered earth to darkness). START in Kite's Skills list (learned on)
+  turns best first (`quick::best_first`, `best first` in the file): each
+  (element, single/area) group's last goes to the top in group order,
+  then each element's best summon (help ends "Summon"; summons sort
+  after the rest of their element either way), the rest after; the
+  cursor follows its skill. Its hint is the shortcut line's tail (`hint_box_at`'s `tail`,
+  box w 30). Pages hold up to `SKILL_PAGE` (128; the game's lists 20 in
   all, Infection's twin blade could learn 27 attack, 60 magic) and
   scroll; `reverse_head`'s 32 bits only colour the first 32 rows, the
   rest coloured locally. A volume's first start takes the one before's
