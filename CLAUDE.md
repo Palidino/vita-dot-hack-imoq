@@ -361,6 +361,17 @@ cloned beside the repo (gitignored).
   events (`check_operate`) on a press: tests record every call.
   piney-game's 8 failing tests (movies, rewind, states, webp, no_cheese,
   rules) fail without these too.
+- Kite's bag 90 (2026-12-23, G.U. remaster's size; party members 40):
+  `SaveData` holds a tail after the record (`save::PORT_BAG`,
+  `KITE_BAG`, `PORT_BAG_SIZE`); `record()` / slot bytes / sums are
+  unchanged. Every bag reader goes through `by_id::bag_slot(id, k)` /
+  `bag_len(id)` (battle's item lists take slot addresses, the event VM,
+  Data Drain's loss, fieldui's `save_item` with `ITEMS` 90, trade,
+  registry, fountain, the events view); counts show /90. The tail rides
+  in the rules sidecar (`piney_rules::sidecar` `bag`, hex) and is read
+  by `SaveSys::read_rules`, CONVERT included, so it carries. With 40 or
+  fewer items everything is as before (the tail stays empty). Tests
+  `kites_bag_holds_ninety`, `kites_bag_past_40_rides_in_the_sidecar`.
 - Boot failures (2026-12-21) show the reason in the system message dialog
   (`dialog::fatal`, via `present::failed(msg)`; OK quits) instead of the
   red screen: no disc image (names any other `.iso` in the folder),
