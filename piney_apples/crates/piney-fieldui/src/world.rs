@@ -187,6 +187,10 @@ pub struct World {
     pub target: Option<CharInfo>,
     /// `cmndTargetPrev` when `ccCheckTarget` returns 1 for it.
     pub target_prev: Option<CharInfo>,
+    /// The target is held by the port's lock-on (`talk::LOCK_ON` in
+    /// piney-world; not the game's): its cursor is drawn green.
+    #[serde(default)]
+    pub target_locked: bool,
     /// The characters on `cmndSortRoot`'s chain, in order.
     pub sorted: Vec<CharInfo>,
     /// `plw.pw->condition.dead` (the player is down).

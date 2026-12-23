@@ -856,6 +856,7 @@ impl AreaMode {
             party_id,
             target,
             target_prev,
+            target_locked: self.world.target_locked(),
             sorted,
             player_dead: kite.is_some_and(|k| c.dead(k)),
             player_skill,
@@ -1099,6 +1100,7 @@ impl AreaMode {
         };
         match t {
             TalkRequest::Open { menu } => open(menu, 0),
+            TalkRequest::Quick { dir } => c.quick_req = Some(dir),
             TalkRequest::ClearAttack => c.pl_attack = 0,
             TalkRequest::Talk { .. } => open(22, 1),
             TalkRequest::Shop { shop, .. } => open(
@@ -1770,6 +1772,19 @@ impl Mode for AreaMode {
 
     fn step(&mut self, pad: &Pad) -> Frame {
         let _prof = piney_data::prof::scope(piney_data::prof::AREA_STEP);
+        // The port's D-Pad shortcuts (piney_fieldui::quick): with any set
+        // and the player free in a field or dungeon, the D-Pad is theirs,
+        // not the walk's.
+        let quick_live = piney_fieldui::quick::any() && self.world.quick_free() && !self.asleep;
+        let stripped;
+        let pad = if quick_live {
+            self.world.set_quick(piney_fieldui::quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8));
+            stripped = pad.without_dpad();
+            &stripped
+        } else {
+            self.world.set_quick(None);
+            pad
+        };
         self.frames += 1;
         self.st.pad = *pad;
         self.st.frame = self.frames;

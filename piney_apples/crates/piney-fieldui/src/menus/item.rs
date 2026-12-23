@@ -73,15 +73,28 @@ pub fn item_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             m.proccess += 1;
         }
         1 => {
+            // SELECT held: the D-Pad shortcuts' (crate::quick; not the
+            // game's), and the list stays where it is.
+            let assigning = m.menu == 5 && x.pad.direct.contains(piney_input::Buttons::SELECT);
             let old_page = m.lists[i].page;
             let pn = i32::from(m.lists[i].page_num);
-            m.select_scr(pn, 0, 0, x);
+            if !assigning {
+                m.select_scr(pn, 0, 0, x);
+            }
             if old_page != m.lists[i].page {
                 m.kanji_alpha = -24;
             }
             let list = set_item_list_fit(m, x, 0);
             let it = list.get(m.lists[i].select.max(0) as usize).copied().unwrap_or(Item::NONE);
             let push = x.pad.push.bits();
+            if assigning && let Some(d) = crate::quick::dir_of_bits(push) {
+                if crate::quick::takes(it) {
+                    crate::quick::assign(d, it);
+                    x.se(SE_OK);
+                } else {
+                    x.se(crate::ctrl::SE_BUZZ);
+                }
+            }
             if push & 0x10 != 0 && (0..10).contains(&it.cat) {
                 x.se(SE_OK);
                 m.item_num = (i32::from(it.cat) << 16) | i32::from(it.id);
@@ -403,6 +416,9 @@ pub fn item_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
         } else {
             m.font.dx = 235.0;
             make_num(&mut m.font, 2, i32::from(it.num));
+            if m.menu == 5 {
+                quick_mark(m, it, y);
+            }
         }
         row += 1;
         if row >= 8 {
@@ -417,4 +433,54 @@ pub fn item_menu_disp(m: &mut MenuCtrl, x: &mut Ctx) {
     if row != 0 {
         m.setting_text[kanji] = buf;
     }
+    if m.menu == 5 {
+        quick_hint(m);
+    }
+}
+
+/// The D-Pad shortcut an item is on (crate::quick; not the game's): its
+/// direction's arrow after the count.
+fn quick_mark(m: &mut MenuCtrl, it: Item, y: i32) {
+    let Some(d) = crate::quick::dir_of_item(i16::from(it.cat), it.id) else { return };
+    let c = m.font.rgb;
+    font_type(&mut m.font, 0);
+    m.font.set_colour(7);
+    m.font.dx = 263.0;
+    m.font.dy = from_int(y + 2);
+    // Up is the down arrow turned over (the font's caret is an arch).
+    m.font.flip_v = d == 0;
+    m.font.make_str(&[QUICK_ARROWS[d]]);
+    m.font.flip_v = false;
+    font_type(&mut m.font, 1);
+    m.font.rgb = c;
+}
+
+/// The arrows the small font draws for up, right, down and left.
+const QUICK_ARROWS: [u8; 4] = [b'v', b'>', b'v', b'<'];
+
+/// The shortcuts' reminder under the list, in a frame of its own: the
+/// SELECT label the controller page draws, then "+ D-PAD: SHORTCUT".
+fn quick_hint(m: &mut MenuCtrl) {
+    let (x0, y0) = (49.0, 288.0);
+    let a = m.kanji_alpha;
+    let c = if m.exception_disp == 1 { 7 } else { 0 };
+    m.win.set_colour(c);
+    m.win.set_alpha(a);
+    m.win.dx = x0;
+    m.win.dy = y0;
+    crate::window::disp_square(&mut m.win, 14, 0, None);
+    let w = &mut m.win;
+    (w.wu, w.wv, w.wi, w.su, w.sv, w.sx, w.sy) = (1024, 3776, 1, 48, 12, 48.0, 12.0);
+    w.set_colour(7);
+    w.dx = x0 + 12.0;
+    w.dy = y0 + 11.0;
+    w.make_packet(0);
+    set_type(&mut m.win, 1);
+    font_type(&mut m.font, 0);
+    m.font.set_colour(7);
+    m.font.set_alpha(a);
+    m.font.dx = x0 + 66.0;
+    m.font.dy = y0 + 10.0;
+    m.font.make_str(b"+ D-PAD: SHORTCUT");
+    font_type(&mut m.font, 1);
 }

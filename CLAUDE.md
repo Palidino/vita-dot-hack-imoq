@@ -288,6 +288,18 @@ cloned beside the repo (gitignored).
   `cloudwarn` flag file (`relink` / `offline`) fakes one 20 s in.
   SceMsgDialog's three buttons each need a label (an empty one: "Parameter
   Error : 34", no dialog).
+- Port additions to play (2026-12-23, checked on the Mac, not yet on the
+  Vita): R3 lock-on (`talk::LOCK_ON`, `Targeting::lock`; the cursor green
+  while locked; held within 300 of Kite, any heading; `nolockon` flag file
+  turns it off) and D-Pad item shortcuts (`piney-fieldui/src/quick.rs`:
+  SELECT + direction in Items assigns, a direction in a field or dungeon
+  opens TARGET for it and closes to the field; kept in the card folder's
+  `dpad-shortcuts-<vol>.txt`, not synced; with any set the D-Pad no longer
+  walks there; `Pad::dpad` tells the D-Pad from the stick's eighths). Both
+  are inert until used: R3 and SELECT-in-Items were unread. Only ask the
+  events (`check_operate`) on a press: tests record every call.
+  piney-game's 8 failing tests (movies, rewind, states, webp, no_cheese,
+  rules) fail without these too.
 - Boot failures (2026-12-21) show the reason in the system message dialog
   (`dialog::fatal`, via `present::failed(msg)`; OK quits) instead of the
   red screen: no disc image (names any other `.iso` in the folder),

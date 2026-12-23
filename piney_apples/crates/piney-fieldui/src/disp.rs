@@ -706,7 +706,10 @@ fn target_cursor(m: &mut MenuCtrl, x: &mut Ctx, target: Option<&CharInfo>) {
     }
     if t.is(targets(x.texts.volume)) && m.cursol_off == 0 {
         let enemy = t.is(0xe0);
-        if enemy {
+        if enemy && x.world.target_locked {
+            // The port's lock-on: the game's green (its `G` text colour).
+            m.target.set_colour(20);
+        } else if enemy {
             m.target.set_colour(2);
         } else if t.is(talkers(x.texts.volume)) {
             m.target.set_colour(17);

@@ -28,8 +28,24 @@ struct Use {
     target_type: i64,
 }
 
+/// The list TARGET came from: Items (5) for a D-Pad shortcut
+/// ([`crate::quick`]), which opens it with no list before it.
+fn source(m: &MenuCtrl) -> i16 {
+    if m.quick_item { 5 } else { m.list().prev }
+}
+
+/// Back to the list TARGET came from; a shortcut's closes to the field.
+fn back(m: &mut MenuCtrl, x: &mut Ctx, prev: i16) -> Flow {
+    if m.quick_item {
+        m.quick_item = false;
+        return crate::menus::personal::close(m, x);
+    }
+    m.back_to_prev(prev);
+    Flow::Done
+}
+
 fn what(m: &MenuCtrl, x: &Ctx) -> Use {
-    let prev = m.list().prev;
+    let prev = source(m);
     let pl = &m.lists[m.list_at(prev)];
     let mut u = Use { skill: -1, param: None, item: None, target_type: 0 };
     match prev {
@@ -145,7 +161,7 @@ fn sub_targets(m: &mut MenuCtrl, u: &Use, x: &Ctx) {
 
 pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
     let i = m.list_at(m.menu);
-    let prev = m.lists[i].prev;
+    let prev = source(m);
     match m.proccess {
         2 => {
             let ok = x.save.ok();
@@ -154,7 +170,7 @@ pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             push_msg_requests(x, req);
             if r != 0 {
                 m.msg.close();
-                m.back_to_prev(prev);
+                return back(m, x, prev);
             }
             return Flow::Done;
         }
@@ -215,8 +231,7 @@ pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
             x.req.push(Request::TargetFix(true));
             x.change_target(None);
             m.drain_status = 3;
-            m.back_to_prev(prev);
-            return Flow::Done;
+            return back(m, x, prev);
         }
         if !x.pushed_ok() {
             return Flow::Done;
@@ -229,7 +244,7 @@ pub fn target_menu(m: &mut MenuCtrl, x: &mut Ctx) -> Flow {
 
 /// The use (0x00532590).
 fn use_it(m: &mut MenuCtrl, u: &Use, x: &mut Ctx) -> Flow {
-    let prev = m.list().prev;
+    let prev = source(m);
     let target = x.target.as_ref().map_or(0, |t| t.handle);
     match prev {
         5 => {
@@ -305,6 +320,7 @@ pub fn use_tail(m: &mut MenuCtrl, t: UseTail, x: &mut Ctx) -> Option<Cont> {
             next(UseTail::Settle(n + 1))
         }
         UseTail::Settle(_) => {
+            m.quick_item = false;
             m.menu_next = -1;
             m.menu_status = 3;
             m.bg_status = 3;

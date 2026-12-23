@@ -1112,7 +1112,12 @@ impl Session {
         // The card the desktop's Data screen saves to, for the boot's check
         // and the title's Load.
         let card: Box<dyn MemoryCard> = match &self.card {
-            Some(dir) => Box::new(FilesCard::slot1(disc.volume().map_err(|e| e.to_string())?, dir.clone())),
+            Some(dir) => {
+                let volume = disc.volume().map_err(|e| e.to_string())?;
+                // The port's D-Pad shortcuts, kept beside the card's saves.
+                piney_fieldui::quick::open(dir.join(format!("dpad-shortcuts-{volume:?}.txt").to_lowercase()));
+                Box::new(FilesCard::slot1(volume, dir.clone()))
+            }
             None => Box::new(NoCard),
         };
         let logos_played = if first_boot { self.logos_played } else { 0 };

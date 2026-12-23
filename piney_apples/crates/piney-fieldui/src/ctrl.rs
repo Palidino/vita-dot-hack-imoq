@@ -289,6 +289,13 @@ pub struct MenuCtrl {
     pub open_req: i16,
     /// +0x16 `mode`.
     pub mode: i16,
+    /// TARGET was opened by a D-Pad shortcut ([`crate::quick`]; not the
+    /// game's): it reads its item as from Items and closes to the field.
+    #[serde(default)]
+    pub quick_item: bool,
+    /// A shortcut's direction pushed in the field, for this frame.
+    #[serde(default)]
+    pub quick_req: Option<u8>,
     /// +0x18 `still`: the other tasks sleep and their layers are frozen.
     pub still: i16,
     /// +0x1a `proccess`, +0x1c `waitCount`: the open menu's step.
@@ -503,6 +510,8 @@ impl MenuCtrl {
             drain_status: 0,
             open_req: -1,
             mode: 0,
+            quick_item: false,
+            quick_req: None,
             still: 0,
             proccess: 0,
             wait_count: 0,
@@ -762,6 +771,9 @@ impl MenuCtrl {
             }
             crate::disp::disp(self, x);
             return std::mem::take(&mut self.draws);
+        }
+        if let Some(d) = self.quick_req.take() {
+            crate::quick::open_target(self, usize::from(d), x);
         }
         if self.open_req >= 0 {
             let n = self.open_req;
