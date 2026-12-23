@@ -49,6 +49,9 @@ struct Slots {
     /// L1 with a direction gives the party's orders (off until SELECT in
     /// CHAT's Skill Usage page turns it on).
     orders: bool,
+    /// R1 held out of battle makes Kite run 1.5 times as fast (off until
+    /// SELECT in OPTION turns it on).
+    sprint: bool,
 }
 
 struct Shortcuts {
@@ -57,7 +60,7 @@ struct Shortcuts {
 }
 
 static SHORTCUTS: Mutex<Shortcuts> =
-    Mutex::new(Shortcuts { file: None, slots: Slots { items: [None; 4], skills: [None; 4], orders: false } });
+    Mutex::new(Shortcuts { file: None, slots: Slots { items: [None; 4], skills: [None; 4], orders: false, sprint: false } });
 
 fn with<R>(f: impl FnOnce(&mut Shortcuts) -> R) -> R {
     f(&mut SHORTCUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
@@ -86,6 +89,7 @@ fn parse(text: &str) -> Slots {
                 }
             }
             (Some(&"orders"), None, None) => slots.orders = w.get(1) == Some(&"on"),
+            (Some(&"sprint"), None, None) => slots.sprint = w.get(1) == Some(&"on"),
             (Some(name), Some(skill), None) => {
                 if let Some(f) = FACES.iter().position(|n| n == name) {
                     slots.skills[f] = Some(skill);
@@ -111,6 +115,9 @@ fn text(slots: &Slots) -> String {
     }
     if slots.orders {
         out.push_str("orders on\n");
+    }
+    if slots.sprint {
+        out.push_str("sprint on\n");
     }
     out
 }
@@ -174,6 +181,36 @@ pub fn toggle_orders() -> bool {
         on = s.orders;
     });
     on
+}
+
+thread_local! {
+    static SPRINT_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The sprint on or off for this thread alone, as [`set_orders_here`].
+pub fn set_sprint_here(on: Option<bool>) {
+    SPRINT_HERE.with(|c| c.set(on));
+}
+
+/// R1 held out of battle is the sprint's, not the camera's.
+pub fn sprint_on() -> bool {
+    SPRINT_HERE.with(std::cell::Cell::get).unwrap_or_else(|| with(|s| s.slots.sprint))
+}
+
+/// SELECT in OPTION's list: the sprint on or off. Whether on now.
+pub fn toggle_sprint() -> bool {
+    let mut on = false;
+    change(|s| {
+        s.sprint = !s.sprint;
+        on = s.sprint;
+    });
+    on
+}
+
+/// OPTION's list: whether the sprint is on and that SELECT turns it.
+pub fn sprint_hint(m: &mut MenuCtrl) {
+    let text: &[u8] = if sprint_on() { b": R1 SPRINT ON" } else { b": R1 SPRINT OFF" };
+    crate::menus::item::quick_hint_box(m, 14, &[], text);
 }
 
 /// L1 is the shortcuts' in the field, not the camera's.
@@ -412,6 +449,7 @@ mod tests {
             items: [Some((10, 3)), None, Some((11, 40)), None],
             skills: [None, None, Some(45), Some(2)],
             orders: true,
+            sprint: true,
         };
         assert_eq!(parse(&text(&slots)), slots);
         let read = parse("left 10 1\nnonsense\nup x 2\ncross 7\n");

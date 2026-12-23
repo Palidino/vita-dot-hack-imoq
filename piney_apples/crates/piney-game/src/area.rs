@@ -1824,7 +1824,7 @@ impl Mode for AreaMode {
         // Usage) L1 with a direction gives the party an order; with an item
         // set, the D-Pad is theirs, not the walk's; with a skill set, the
         // face buttons are theirs while L1 is held; with either of the
-        // last two, L1 is theirs, not the camera's.
+        // last two, L1 is theirs, not the camera's. And the R1 sprint.
         let stripped;
         let pad = {
             use piney_fieldui::quick;
@@ -1850,8 +1850,19 @@ impl Mode for AreaMode {
                 p = p.without(B::L1);
             }
             self.world.set_quick(slot);
+            // With the sprint on (SELECT in OPTION), R1 out of battle and
+            // out of the menus is the sprint's, in towns too, not the
+            // camera's.
+            let sprinting = quick::sprint_on()
+                && !self.asleep
+                && self.ui.menu_type() == -1
+                && self.world.combat().battle.in_battle == 0;
+            self.world.set_sprint(sprinting && p.direct.contains(B::R1));
+            if sprinting {
+                p = p.without(B::R1);
+            }
             stripped = p;
-            if free { &stripped } else { pad }
+            if free || sprinting { &stripped } else { pad }
         };
         self.frames += 1;
         self.st.pad = *pad;

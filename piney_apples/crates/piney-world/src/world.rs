@@ -163,6 +163,9 @@ pub struct World {
     /// A D-Pad shortcut pushed, for the next targeting frame (the port's).
     #[serde(default)]
     pub(crate) quick: Option<u8>,
+    /// R1 held for the port's sprint this frame ([`World::set_sprint`]).
+    #[serde(default)]
+    pub(crate) sprint: bool,
     pub(crate) talks: Vec<talk::TalkRequest>,
     pub(crate) menu_view: talk::MenuView,
     pub(crate) asleep: bool,
@@ -346,6 +349,7 @@ impl World {
             requests,
             targeting: talk::Targeting::default(),
             quick: None,
+            sprint: false,
             talks: Vec::new(),
             menu_view: talk::MenuView::default(),
             asleep: false,
@@ -618,6 +622,7 @@ impl World {
             requests,
             targeting: talk::Targeting::default(),
             quick: None,
+            sprint: false,
             talks: Vec::new(),
             menu_view: talk::MenuView::default(),
             asleep: false,
@@ -1867,6 +1872,12 @@ impl World {
     /// [`talk::Targeting::frame`] (the port's; see `piney_fieldui::quick`).
     pub fn set_quick(&mut self, dir: Option<u8>) {
         self.quick = dir;
+    }
+
+    /// R1 held for the port's sprint (`piney_fieldui::quick`): Kite runs
+    /// at least 1.5 times as fast out of battle.
+    pub fn set_sprint(&mut self, on: bool) {
+        self.sprint = on;
     }
 
     /// The D-Pad shortcuts were live at the last frame's buttons.
@@ -3254,6 +3265,7 @@ impl World {
             menu_type: self.menu_type,
             menu_forbid: self.menu_view.forbid,
             cmnd_target: self.targeting.target.is_some(),
+            sprint: self.sprint,
             count: self.count,
             effect_sw: self.condition_fx,
         }
@@ -4358,6 +4370,8 @@ struct TaskInfo {
     menu_type: i32,
     menu_forbid: bool,
     cmnd_target: bool,
+    #[serde(default)]
+    sprint: bool,
     count: u32,
     effect_sw: bool,
 }
@@ -4390,6 +4404,7 @@ fn tasks<'a>(
         menu_forbid: i.menu_forbid,
         puppet_show,
         cmnd_target: i.cmnd_target,
+        sprint: i.sprint,
         count: i.count,
         event_area,
         dungeon,

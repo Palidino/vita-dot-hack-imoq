@@ -315,7 +315,14 @@ cloned beside the repo (gitignored).
   rule, off upstream, on in vita-step (`port_rules`, also vita_view);
   the action button on a trapped box uses a wire from the bag first.
   Upstream's other commit since our sync (minimap size, desktop only)
-  is not taken. All four
+  is not taken. R1 sprint: off until SELECT in START's OPTION list
+  (line under the list; `sprint on` in the shortcuts file); then R1
+  held out of battle and out of the menus (towns too) makes Kite's
+  `speedValue` at least 1.5 (`kite::SPRINT`, a Speed Charm's 1.75 not
+  stacked; `kite::Input::sprint` from `World::set_sprint` via the
+  combat tasks) and R1 no longer reaches the camera there; in battle
+  R1 is the camera's as before. Test `r1_sprints_when_on` (41.25 a
+  frame against 27.5). All four
   are inert until used: R3 and SELECT-in-Items were unread. Only ask the
   events (`check_operate`) on a press: tests record every call.
   piney-game's 8 failing tests (movies, rewind, states, webp, no_cheese,

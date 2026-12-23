@@ -340,3 +340,64 @@ fn l1_popup_shots() {
     }
     piney_fieldui::quick::set_orders_here(None);
 }
+
+/// Kite's run with the stick held at `ly` (0 forward; R1 too when `r1`): the median
+/// of his steps a frame over `frames` frames, after 40 to settle (a median,
+/// so a wall or a turn on the way does not count).
+fn run_speed(s: &mut Session, r1: bool, ly: u8, frames: u32) -> f32 {
+    let mut pad = Pad::default();
+    let kite_at = |s: &Session| {
+        let Stage::Area(a) = &s.stage else { panic!("left the area") };
+        let k = a.world().combat().kite.expect("Kite");
+        let p = a.world().combat().scene.chars[k].pos;
+        (f32::from_bits(p[0]), f32::from_bits(p[1]))
+    };
+    let mut from: Option<(f32, f32)> = None;
+    let mut steps = Vec::new();
+    for i in 0..frames + 40 {
+        let b = if r1 { Buttons::R1 } else { Buttons::NONE };
+        pad.read(&Raw { buttons: b, analog: true, lx: 128, ly, rx: 128, ry: 128, ..Raw::default() });
+        s.step(&pad);
+        s.take_events();
+        let at = kite_at(s);
+        if i >= 40
+            && let Some((x, y)) = from
+        {
+            steps.push(((at.0 - x) * (at.0 - x) + (at.1 - y) * (at.1 - y)).sqrt());
+        }
+        from = Some(at);
+    }
+    steps.sort_by(f32::total_cmp);
+    steps[steps.len() / 2]
+}
+
+/// The port's sprint: with it on, R1 held makes Kite run 1.5 times as
+/// fast, in a field and in a town; off, R1 changes nothing of his speed.
+#[test]
+fn r1_sprints_when_on() {
+    // R1 with the sprint off is the game's (the camera in a field: he
+    // runs a circle, clear of walls); then sprinting forward, then plain
+    // back the way he came, which the sprint found clear.
+    let check = |s: &mut Session, place: &str| {
+        run_speed(s, false, 0, 30);
+        piney_fieldui::quick::set_sprint_here(Some(false));
+        let off = run_speed(s, true, 0, 30);
+        piney_fieldui::quick::set_sprint_here(Some(true));
+        let on = run_speed(s, true, 0, 30);
+        let plain = run_speed(s, false, 255, 30);
+        piney_fieldui::quick::set_sprint_here(None);
+        println!("{place}: R1 with the sprint off {off:.2}, R1 on {on:.2}, plain {plain:.2}");
+        assert!(plain > 5.0, "{place}: Kite did not run ({plain})");
+        assert!((on / plain - 1.5).abs() < 0.03, "{place}: R1 sprint {on} against {plain}");
+        off
+    };
+    if let Some((mut s, mut f)) = story_to_field(0) {
+        let mut log = Vec::new();
+        story_until(&mut s, &mut f, "menu_ban false", 60, &mut log);
+        let off = check(&mut s, "field");
+        assert!((off - 27.5).abs() < 0.5, "field: R1 with the sprint off changed his speed ({off})");
+    }
+    if let Some(mut s) = mac_anu_with_black_rose("infection") {
+        check(&mut s, "town");
+    }
+}

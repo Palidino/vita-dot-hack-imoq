@@ -225,6 +225,9 @@ pub fn disp(m: &mut MenuCtrl, x: &mut Ctx) {
     }
     if m.alpha != 0 {
         list_window(m, x, menu_idx, target.as_ref());
+        if m.menu == 12 {
+            crate::quick::sprint_hint(m);
+        }
     }
     // The dim.
     fade(&mut m.bg_status, &mut m.bg_alpha, 15, 104);
