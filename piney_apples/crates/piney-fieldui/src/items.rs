@@ -47,6 +47,20 @@ pub struct SkillParam {
     pub kind: u32,
     /// +0x34 `str`: the help, three lines.
     pub help: [Vec<u8>; 3],
+    /// +0x30 `level` (the port's learned skills sort by it).
+    #[serde(default)]
+    pub level: i16,
+}
+
+impl SkillParam {
+    /// The level the help shows ("Lv. 3 M: ..."), else the table's: two
+    /// summons' help gives a higher level than their row.
+    pub fn shown_level(&self) -> i16 {
+        match self.help[0].strip_prefix(b"Lv. ") {
+            Some([d, ..]) if d.is_ascii_digit() => i16::from(d - b'0'),
+            _ => self.level,
+        }
+    }
 }
 
 /// `ccItemParam` (0x14 bytes), or an equipment row's name, price (+0x40)
@@ -90,6 +104,7 @@ impl ItemTables {
                 cost: s.cost,
                 kind: s.ty as u32,
                 help: three(&s.str),
+                level: s.level,
             })
             .collect();
         let equip = |e: &piney_battle::param::EquipParam| ItemParam {
@@ -264,7 +279,24 @@ pub fn skill_list(t: &ItemTables, save: &SaveState, pc: usize, page: i32) -> [i1
             n += 1;
         }
     }
+    if pc == 0 && crate::quick::learned_on() {
+        learned_order(t, &mut out[..n]);
+    }
     out
+}
+
+/// The learned skills' pages in order: by element (none first, then
+/// earth, water, fire, wood, thunder, darkness: the type bits' order),
+/// single target before an area, level, SP, then the game's order (the
+/// skill's number: the Recovery, Support and Status pages carry no
+/// element, and their elemental ones are numbered earth to darkness).
+pub fn learned_order(t: &ItemTables, list: &mut [i16]) {
+    list.sort_by_key(|&s| {
+        let p = t.skill(i32::from(s));
+        p.map_or((i32::MAX, false, 0, 0, s), |p| {
+            (piney_battle::skill::skill_attribute(p.kind as i32), p.target_range > 0.0, p.shown_level(), p.cost, s)
+        })
+    });
 }
 
 /// How many entries a skill list holds, as `SetSkillList(.., 1)` counts

@@ -329,8 +329,12 @@ cloned beside the repo (gitignored).
   kept (`known` in the shortcuts file, grows on or off; Data Drain 2-5
   left out). START in OPTION (`learned on`, line under the sprint's,
   START picture 1792,3776) puts them on Kite's Skills pages
-  (`items::skill_list`, pc 0, merged lowest first; off: the game's list
-  exactly). Pages hold up to `SKILL_PAGE` (128; the game's lists 20 in
+  (`items::skill_list`, pc 0; off: the game's list exactly), sorted
+  by `items::learned_order`: element (type bits, none first), single
+  before area (`target_range` > 0), level (the help's "Lv. N",
+  `SkillParam::shown_level`: summons 289/290's rows say 1), SP, number
+  (Recovery/Support/Status carry no element; their elemental ones are
+  numbered earth to darkness). Pages hold up to `SKILL_PAGE` (128; the game's lists 20 in
   all, Infection's twin blade could learn 27 attack, 60 magic) and
   scroll; `reverse_head`'s 32 bits only colour the first 32 rows, the
   rest coloured locally. A volume's first start takes the one before's
