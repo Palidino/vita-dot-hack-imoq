@@ -309,7 +309,13 @@ cloned beside the repo (gitignored).
   orders near the left edge and the skills near the right, laid out as
   their buttons, translucent (`quick::disp_l1`, setting slots 6-7,
   draw-only `World::quick_l1`); `l1_popup_shots` / `chat_orders_shots`
-  (ignored tests) take screenshots. All four
+  (ignored tests) take screenshots. Fortune Wire at hand (upstream
+  `d6b87075`, applied as its diff: a merge with `-X subtree` picked the
+  old fork point and conflicted everywhere): piney-rules' `fortune_wire`
+  rule, off upstream, on in vita-step (`port_rules`, also vita_view);
+  the action button on a trapped box uses a wire from the bag first.
+  Upstream's other commit since our sync (minimap size, desktop only)
+  is not taken. All four
   are inert until used: R3 and SELECT-in-Items were unread. Only ask the
   events (`check_operate`) on a press: tests record every call.
   piney-game's 8 failing tests (movies, rewind, states, webp, no_cheese,

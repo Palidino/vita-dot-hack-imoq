@@ -1041,5 +1041,18 @@ pub(crate) fn boot(disc: &Path) -> Result<(Session, Arc<Archive>), String> {
     } else {
         Session::after_logos(PathBuf::from(disc), archive.clone(), true, Some(PathBuf::from(CARD)), true, 0, None)?
     };
+    let mut session = session;
+    piney_game::Mode::set_rules(&mut session, &port_rules());
     Ok((session, archive))
+}
+
+/// The port's rules (piney-rules) as the Vita plays: each its default,
+/// and Fortune Wire at hand on (the action button on a trapped chest uses a
+/// Fortune Wire from the bag first). There is no settings page to change
+/// them.
+pub fn port_rules() -> piney_rules::Config {
+    let mut c = piney_rules::Config::default();
+    c.apply_line(&piney_rules::Config::line(piney_rules::bundled::fortune_wire::ID, true))
+        .expect("fortune_wire is a bundled rule");
+    c
 }
