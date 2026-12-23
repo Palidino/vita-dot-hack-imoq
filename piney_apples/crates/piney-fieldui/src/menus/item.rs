@@ -458,9 +458,16 @@ fn quick_mark(m: &mut MenuCtrl, it: Item, y: i32) {
 /// The arrows the small font draws for up, right, down and left.
 const QUICK_ARROWS: [u8; 4] = [b'v', b'>', b'v', b'<'];
 
-/// The shortcuts' reminder under the list, in a frame of its own: the
-/// SELECT label the controller page draws, then "+ D-PAD: SHORTCUT".
+/// The shortcuts' reminder under the list: "SELECT + D-PAD: SHORTCUT".
 fn quick_hint(m: &mut MenuCtrl) {
+    quick_hint_box(m, 14, &[], b"+ D-PAD: SHORTCUT");
+}
+
+/// A shortcuts' reminder in a frame of its own under a list, `w` cells
+/// wide (crate::quick; not the game's): the SELECT label the controller
+/// page draws, the window's button cells `buttons`, then `text` in the
+/// small font.
+pub(crate) fn quick_hint_box(m: &mut MenuCtrl, w: i32, buttons: &[i32], text: &[u8]) {
     let (x0, y0) = (49.0, 288.0);
     let a = m.kanji_alpha;
     let c = if m.exception_disp == 1 { 7 } else { 0 };
@@ -468,19 +475,37 @@ fn quick_hint(m: &mut MenuCtrl) {
     m.win.set_alpha(a);
     m.win.dx = x0;
     m.win.dy = y0;
-    crate::window::disp_square(&mut m.win, 14, 0, None);
-    let w = &mut m.win;
-    (w.wu, w.wv, w.wi, w.su, w.sv, w.sx, w.sy) = (1024, 3776, 1, 48, 12, 48.0, 12.0);
-    w.set_colour(7);
-    w.dx = x0 + 12.0;
-    w.dy = y0 + 11.0;
-    w.make_packet(0);
+    crate::window::disp_square(&mut m.win, w, 0, None);
+    let win = &mut m.win;
+    (win.wu, win.wv, win.wi, win.su, win.sv, win.sx, win.sy) = (1024, 3776, 1, 48, 12, 48.0, 12.0);
+    win.set_colour(7);
+    win.dx = x0 + 12.0;
+    win.dy = y0 + 11.0;
+    win.make_packet(0);
+    let mut tx = x0 + 66.0;
+    if !buttons.is_empty() {
+        font_type(&mut m.font, 0);
+        m.font.set_colour(7);
+        m.font.set_alpha(a);
+        m.font.dx = tx;
+        m.font.dy = y0 + 10.0;
+        m.font.make_str(b"+");
+        tx += 12.0;
+        set_type(&mut m.win, 2);
+        for &b in buttons {
+            m.win.dx = tx;
+            m.win.dy = y0 + 8.0;
+            m.win.make_packet(b);
+            tx += 16.0;
+        }
+        tx += 2.0;
+    }
     set_type(&mut m.win, 1);
     font_type(&mut m.font, 0);
     m.font.set_colour(7);
     m.font.set_alpha(a);
-    m.font.dx = x0 + 66.0;
+    m.font.dx = tx;
     m.font.dy = y0 + 10.0;
-    m.font.make_str(b"+ D-PAD: SHORTCUT");
+    m.font.make_str(text);
     font_type(&mut m.font, 1);
 }

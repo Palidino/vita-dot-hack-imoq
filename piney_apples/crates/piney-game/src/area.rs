@@ -1772,18 +1772,32 @@ impl Mode for AreaMode {
 
     fn step(&mut self, pad: &Pad) -> Frame {
         let _prof = piney_data::prof::scope(piney_data::prof::AREA_STEP);
-        // The port's D-Pad shortcuts (piney_fieldui::quick): with any set
-        // and the player free in a field or dungeon, the D-Pad is theirs,
-        // not the walk's.
-        let quick_live = piney_fieldui::quick::any() && self.world.quick_free() && !self.asleep;
+        // The port's shortcuts (piney_fieldui::quick), with the player free
+        // in a field or dungeon: with an item set, the D-Pad is theirs, not
+        // the walk's; with a skill set, L1 is theirs, not the camera's, and
+        // the face buttons too while it is held.
         let stripped;
-        let pad = if quick_live {
-            self.world.set_quick(piney_fieldui::quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8));
-            stripped = pad.without_dpad();
-            &stripped
-        } else {
-            self.world.set_quick(None);
-            pad
+        let pad = {
+            use piney_fieldui::quick;
+            use piney_input::Buttons as B;
+            let free = self.world.quick_free() && !self.asleep;
+            let mut p = *pad;
+            let mut slot = None;
+            if free && quick::any() {
+                slot = quick::dir_of_bits(pad.dpad_push.bits()).map(|d| d as u8);
+                p = p.without_dpad();
+            }
+            if free && quick::any_skill() {
+                if p.direct.contains(B::L1) {
+                    let face = quick::face_of_bits(p.push.bits()).map(|f| f as u8 + quick::FACE_SLOT);
+                    slot = slot.or(face);
+                    p = p.without(B(quick::FACE_BITS));
+                }
+                p = p.without(B::L1);
+            }
+            self.world.set_quick(slot);
+            stripped = p;
+            if free { &stripped } else { pad }
         };
         self.frames += 1;
         self.st.pad = *pad;

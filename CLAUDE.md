@@ -295,7 +295,12 @@ cloned beside the repo (gitignored).
   SELECT + direction in Items assigns, a direction in a field or dungeon
   opens TARGET for it and closes to the field; kept in the card folder's
   `dpad-shortcuts-<vol>.txt`, not synced; with any set the D-Pad no longer
-  walks there; `Pad::dpad` tells the D-Pad from the stick's eighths). Both
+  walks there; `Pad::dpad` tells the D-Pad from the stick's eighths).
+  Skill shortcuts on L1 + a face button (same module and file: SELECT +
+  face button in Skills; with any set, L1 no longer turns the camera in
+  the field and the face buttons are the shortcuts' while it is held;
+  refused as the Skills list refuses: town, SP, Data Drain). Window type
+  2 cells 16-19 are circle, triangle, square, cross. All three
   are inert until used: R3 and SELECT-in-Items were unread. Only ask the
   events (`check_operate`) on a press: tests record every call.
   piney-game's 8 failing tests (movies, rewind, states, webp, no_cheese,

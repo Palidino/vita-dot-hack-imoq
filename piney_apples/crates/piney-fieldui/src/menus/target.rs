@@ -28,16 +28,16 @@ struct Use {
     target_type: i64,
 }
 
-/// The list TARGET came from: Items (5) for a D-Pad shortcut
-/// ([`crate::quick`]), which opens it with no list before it.
+/// The list TARGET came from: a shortcut's ([`crate::quick`]), which opens
+/// it with no list before it.
 fn source(m: &MenuCtrl) -> i16 {
-    if m.quick_item { 5 } else { m.list().prev }
+    m.quick_from.unwrap_or_else(|| m.list().prev)
 }
 
 /// Back to the list TARGET came from; a shortcut's closes to the field.
 fn back(m: &mut MenuCtrl, x: &mut Ctx, prev: i16) -> Flow {
-    if m.quick_item {
-        m.quick_item = false;
+    if m.quick_from.is_some() {
+        m.quick_from = None;
         return crate::menus::personal::close(m, x);
     }
     m.back_to_prev(prev);
@@ -320,7 +320,7 @@ pub fn use_tail(m: &mut MenuCtrl, t: UseTail, x: &mut Ctx) -> Option<Cont> {
             next(UseTail::Settle(n + 1))
         }
         UseTail::Settle(_) => {
-            m.quick_item = false;
+            m.quick_from = None;
             m.menu_next = -1;
             m.menu_status = 3;
             m.bg_status = 3;

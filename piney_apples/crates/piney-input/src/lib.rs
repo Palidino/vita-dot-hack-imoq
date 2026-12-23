@@ -168,6 +168,38 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// This pad with `buttons` taken out: not held, pushed, repeated or
+    /// let go, no pressure. For the D-Pad, [`Pad::without_dpad`].
+    pub fn without(&self, buttons: Buttons) -> Pad {
+        let mut p = *self;
+        p.direct = p.direct & !buttons;
+        p.push = p.push & !buttons;
+        p.repeat = p.repeat & !buttons;
+        p.unpush = p.unpush & !buttons;
+        // The pressure's order: right, left, up, down, triangle, circle,
+        // cross, square, L1, R1, L2, R2.
+        const ORDER: [Buttons; 12] = [
+            Buttons::RIGHT,
+            Buttons::LEFT,
+            Buttons::UP,
+            Buttons::DOWN,
+            Buttons::TRIANGLE,
+            Buttons::CIRCLE,
+            Buttons::CROSS,
+            Buttons::SQUARE,
+            Buttons::L1,
+            Buttons::R1,
+            Buttons::L2,
+            Buttons::R2,
+        ];
+        for (k, b) in ORDER.iter().enumerate() {
+            if buttons.intersects(*b) {
+                p.pow[k] = 0;
+            }
+        }
+        p
+    }
+
     /// This pad with the D-Pad itself taken out: no direction bits from it
     /// and, with the stick centred, no walking.
     pub fn without_dpad(&self) -> Pad {

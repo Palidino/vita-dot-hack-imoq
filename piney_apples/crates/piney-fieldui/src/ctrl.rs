@@ -289,11 +289,13 @@ pub struct MenuCtrl {
     pub open_req: i16,
     /// +0x16 `mode`.
     pub mode: i16,
-    /// TARGET was opened by a D-Pad shortcut ([`crate::quick`]; not the
-    /// game's): it reads its item as from Items and closes to the field.
+    /// TARGET was opened by a shortcut ([`crate::quick`]; not the game's):
+    /// the list it reads as its own, Items (5) or Skills (4); it closes to
+    /// the field.
     #[serde(default)]
-    pub quick_item: bool,
-    /// A shortcut's direction pushed in the field, for this frame.
+    pub quick_from: Option<i16>,
+    /// A shortcut pushed in the field, for this frame (as
+    /// [`crate::quick::FACE_SLOT`] numbers them).
     #[serde(default)]
     pub quick_req: Option<u8>,
     /// +0x18 `still`: the other tasks sleep and their layers are frozen.
@@ -510,7 +512,7 @@ impl MenuCtrl {
             drain_status: 0,
             open_req: -1,
             mode: 0,
-            quick_item: false,
+            quick_from: None,
             quick_req: None,
             still: 0,
             proccess: 0,
@@ -880,6 +882,7 @@ impl MenuCtrl {
     /// `OpenMenu(t)` (0x00525b40).
     pub fn open_menu(&mut self, t: i16, x: &mut Ctx) {
         self.open_req = -1;
+        self.quick_from = None;
         self.menu_next = t;
         self.menu = t;
         let n = self.list_at(t);
