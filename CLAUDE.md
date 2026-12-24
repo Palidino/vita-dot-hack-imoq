@@ -312,13 +312,19 @@ cloned beside the repo (gitignored).
   (square in the field opens it) turns them on, the state shown there;
   saved as `orders on` in the same file. L1 is taken from the camera
   only with the orders on or a skill set. Holding L1 then shows the
-  orders near the left edge and the skills near the right, laid out as
-  their buttons, translucent (`quick::disp_l1`, setting slots 6-7,
-  draw-only `World::quick_l1`); `l1_popup_shots` / `chat_orders_shots`
+  orders at the left edge and the skills at the right, level with each
+  other above the party's panels (`quick::disp_l1`, setting slots 6-7,
+  draw-only `World::quick_l1`), stacked lists as the D-Pad items' is
+  (`quick::list`: 7 x 14 text, two rows of 16 cells a line; the icons are
+  window type 2's 16-19 and, for the D-Pad, the sheet's white triangle turned
+  (`quick::triangle`, also the Items menu's marks), solid; type 2's
+  20-23 are D-Pad buttons, but their points face the pad's middle, so
+  they read backwards in a list); `l1_popup_shots` / `chat_orders_shots`
   (ignored tests) take screenshots. The D-Pad's items show at the
   bottom right in a field or dungeon with the panels up and no menu
-  (`quick::disp_items`, setting slot 5, counts from the bag; hidden while
-  L1 shows the orders). Fortune Wire at hand (upstream
+  (`quick::disp_items`, setting slot 5, counts from the bag; in a wide
+  view right of a third member's panel, grey while L1 gives the orders; at
+  4:3 above the panels, hidden while L1 is held). Fortune Wire at hand (upstream
   `d6b87075`, applied as its diff: a merge with `-X subtree` picked the
   old fork point and conflicted everywhere): piney-rules' `fortune_wire`
   rule, off upstream, on in vita-step (`port_rules`, also vita_view);
